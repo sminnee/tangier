@@ -28,6 +28,9 @@ from tangier.deploy import (
     prior_version,
     render_argv,
     resolve_env,
+    restorable,
+    stale_pods,
+    statefulset_snapshots,
     versions,
     workloads,
 )
@@ -157,6 +160,10 @@ def cmd_deploy(config: Config, args: argparse.Namespace) -> int:
     # Read the prior tag BEFORE applying anything — once pass 1 lands, this
     # reads the new tag. Empty on a first-ever deploy.
     prior = prior_version(runner, env, config)
+    # Likewise each StatefulSet, which a rollback applies back as it was.
+    snapshots, unreadable = statefulset_snapshots(runner, config, ns)
+    for name, error in unreadable.items():
+        print(f"warning: could not read statefulset/{name}; a rollback cannot restore it: {error}", file=sys.stderr)
 
     job = migration_job_name(env, subst_vars)
     if job:
@@ -191,7 +198,7 @@ def cmd_deploy(config: Config, args: argparse.Namespace) -> int:
         return _run_after_hook(runner, config, env, subst_vars)
 
     print("Rolling back")
-    _rollback(runner, config, env, subst_vars, prior, targets)
+    _rollback(runner, config, env, subst_vars, prior, targets, snapshots)
     return 1
 
 
@@ -359,8 +366,9 @@ def _rollback(
     subst_vars: dict[str, str],
     prior: str,
     targets: list[Workload],
+    snapshots: dict[str, dict | None],
 ) -> None:
-    """Re-run the prior-tag migration if applicable, then undo each Deployment.
+    """Re-run the prior-tag migration if applicable, undo each Deployment, then restore each StatefulSet.
 
     The prior-tag re-migration is a no-op under additive-only schemas, and
     load-bearing for future data migrations tied to a schema version.
@@ -390,10 +398,60 @@ def _rollback(
             if not waited.ok:
                 print("Prior-tag migration failed; proceeding with rollout undo")
 
-    # One at a time, in configured order.
+    # One at a time, in configured order. `rollout undo` on a StatefulSet
+    # needs `controllerrevisions`, which a tenant deploy role lacks, so
+    # StatefulSets are restored from their pre-deploy copy instead.
     for w in targets:
         if w.kind == "Deployment":
             _ = runner.run(["kubectl", "rollout", "undo", w.target, "-n", env.namespace], capture=False)
+    for w in targets:
+        if w.kind != "StatefulSet":
+            continue
+        if w.name in snapshots:
+            _restore_statefulset(runner, env.namespace, w.name, snapshots[w.name])
+        else:
+            print(f"warning: no pre-deploy copy of {w.target}; restore it by hand", file=sys.stderr)
+
+
+def _restore_statefulset(runner: Runner, ns: str, name: str, saved: dict | None) -> None:
+    """Apply `saved` back over statefulset/`name`, then delete its pods stuck on the failed revision.
+
+    The delete is Kubernetes' "forced rollback": with the default `OrderedReady`
+    policy, the controller waits for a broken pod to become Ready before it
+    replaces it, which never happens. Restoring the template alone leaves the app down.
+    """
+    if saved is None:
+        print(f"statefulset/{name} did not exist before the deploy; leaving it as the deploy left it")
+        return
+    print(f"Restoring statefulset/{name} as it was before the deploy")
+    applied = runner.run(["kubectl", "apply", "-f", "-", "-n", ns], input=json.dumps(restorable(saved)))
+    if not applied.ok:
+        print(
+            f"warning: could not restore statefulset/{name} (exit {applied.returncode}): {applied.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return
+    revision = (saved.get("status") or {}).get("updateRevision", "")
+    pods = runner.run(["kubectl", "get", "pods", "-n", ns, "-o", "json"])
+    if not pods.ok:
+        print(
+            f"warning: could not list pods of statefulset/{name} (exit {pods.returncode}); "
+            f"delete its pods not on revision {revision} by hand",
+            file=sys.stderr,
+        )
+        return
+    stale = stale_pods(pods.stdout, saved)
+    if not stale:
+        return
+    print(f"Deleting pods of statefulset/{name} on the failed revision: {', '.join(stale)}")
+    deleted = runner.run(["kubectl", "delete", "pod", *stale, "-n", ns])
+    if not deleted.ok:
+        print(
+            f"warning: could not delete pods (exit {deleted.returncode}): {deleted.stderr.strip()}\n"
+            f"  statefulset/{name} stays down until they go. Delete them by hand: "
+            f"kubectl delete pod {' '.join(stale)} -n {ns}",
+            file=sys.stderr,
+        )
 
 
 def _prior_vars(

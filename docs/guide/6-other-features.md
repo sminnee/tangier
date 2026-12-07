@@ -22,6 +22,13 @@ A migration failure exits 1 with no rollback: nothing has touched the workloads 
 pods still serve. A Job with a `Failed` condition stops the wait at once. A rollout that times out
 or crash-loops re-runs the prior version's migration, rolls each Deployment back, and exits 1.
 
+A StatefulSet rolls back differently. Before it applies anything, the deploy reads each StatefulSet
+in `[k8s.*]`. On failure it applies that copy back, then deletes the StatefulSet's pods that are
+not Ready and run another revision. Kubernetes calls this a forced rollback: with the default `OrderedReady` pod
+policy, the controller waits for a broken pod to become Ready before it replaces it, and that never
+happens. The delete needs `delete` on `pods`. Without it, the deploy prints the pods to delete by
+hand. A StatefulSet that the deploy created is left as it is.
+
 Both waits also stop when a container stays in `CreateContainerConfigError`, `ImagePullBackOff` or
 `ErrImagePull` for longer than `[deploy.rollout] stuck_grace` (default 60 seconds), and print the
 kubelet's message. Waiting longer would not help: the kubelet retries those forever. The rollout
@@ -93,7 +100,7 @@ when given `registry-password` or `aws-role-arn`.
   `<bucket>:<tag>`.
 - `--render` and `--versions` look the digests up too.
 - On a rollback, the prior-tag migration uses the prior tag's digest. If that lookup fails, the
-  deploy skips the migration and still rolls each Deployment back.
+  deploy skips the migration and still rolls each Deployment and StatefulSet back.
 
 With `digests` off, `${X_DIGEST}` is not substituted, so a manifest that uses it fails at apply.
 
