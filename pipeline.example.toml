@@ -131,6 +131,8 @@ deployments = ["api", "api-worker"]
 
 [k8s.worker]
 container = "worker"
+# Uncomment to back a StatefulSet instead of `deployment/worker`.
+# statefulsets = ["worker-queue"]
 
 [k8s.webapp]
 

@@ -14,6 +14,7 @@ from tangier.config import (
     GateSet,
     GateSpec,
     TailnetEnv,
+    Workload,
     digest_var_for,
     gate_groups,
     read_config,
@@ -293,6 +294,7 @@ class TestK8sAndDeploy(unittest.TestCase):
     def test_deployments_default_to_the_bucket_name(self) -> None:
         cfg = parse_toml('[k8s.a]\ncontainer = "worker"\n[a]\npaths = "a/**"\nsha = true\n')
         self.assertEqual(cfg.k8s["a"].deployments, ["a"])
+        self.assertEqual(cfg.k8s["a"].statefulsets, [])
         self.assertEqual(cfg.k8s["a"].container, "worker")
 
     def test_version_var_is_derived_from_the_bucket_name(self) -> None:
@@ -302,6 +304,20 @@ class TestK8sAndDeploy(unittest.TestCase):
     def test_one_bucket_can_drive_several_deployments(self) -> None:
         cfg = parse_toml('[k8s.a]\ndeployments = ["a", "a-worker"]\n[a]\npaths = "a/**"\nsha = true\n')
         self.assertEqual(cfg.k8s["a"].deployments, ["a", "a-worker"])
+
+    def test_statefulsets_parse_from_a_list(self) -> None:
+        cfg = parse_toml('[k8s.a]\nstatefulsets = ["a-db", "a-cache"]\n[a]\npaths = "a/**"\nsha = true\n')
+        self.assertEqual(cfg.k8s["a"].statefulsets, ["a-db", "a-cache"])
+
+    def test_statefulsets_alone_back_no_deployment(self) -> None:
+        cfg = parse_toml('[k8s.a]\nstatefulsets = ["a-db"]\n[a]\npaths = "a/**"\nsha = true\n')
+        self.assertEqual(cfg.k8s["a"].deployments, [])
+        self.assertEqual(cfg.k8s["a"].live_workload(), Workload("StatefulSet", "a-db"))
+
+    def test_a_bucket_can_back_both_kinds(self) -> None:
+        cfg = parse_toml('[k8s.a]\ndeployments = ["a"]\nstatefulsets = ["a-db"]\n[a]\npaths = "a/**"\nsha = true\n')
+        self.assertEqual((cfg.k8s["a"].deployments, cfg.k8s["a"].statefulsets), (["a"], ["a-db"]))
+        self.assertEqual(cfg.k8s["a"].live_workload(), Workload("Deployment", "a"))
 
     def test_k8s_for_unknown_bucket_raises(self) -> None:
         # A typo here would otherwise be silent deploy breakage: the version

@@ -13,13 +13,12 @@ import os
 import string
 import sys
 
-from tangier.config import Config, DeployEnv, digest_var_for, version_var_for
+from tangier.config import Config, DeployEnv, Workload, digest_var_for, version_var_for
 from tangier.deploy import (
     DeployError,
     PodProblem,
     StuckPods,
     deployed_versions,
-    deployment_targets,
     envsubst_allowlist,
     find_crashing_pods,
     image_digests,
@@ -30,11 +29,12 @@ from tangier.deploy import (
     render_argv,
     resolve_env,
     versions,
+    workloads,
 )
 from tangier.github import write_summary
 from tangier.manifests import (
     PASS_ONE_SELECTOR,
-    deployment_selectors,
+    find_workloads,
     inspect_argv,
     parse_objects,
     pass_one,
@@ -138,7 +138,7 @@ def cmd_deploy(config: Config, args: argparse.Namespace) -> int:
     # deploy while nothing has been touched.
     subst_vars = deploy_vars(runner, config, env, args.head)
     ns = env.namespace
-    targets = deployment_targets(config)
+    targets = workloads(config)
 
     # BEFORE any apply: the table reads currently-deployed tags, which pass 1
     # overwrites — and a summary is most wanted when the deploy then fails.
@@ -185,7 +185,7 @@ def cmd_deploy(config: Config, args: argparse.Namespace) -> int:
         print(f"kubectl apply (pass 2) returned {result.returncode}", file=sys.stderr)
 
     if _wait_for_rollout(runner, config, ns, targets, _target_selectors(objects, targets, ns)):
-        print("All deployments rolled out successfully")
+        print("All workloads rolled out successfully")
         # ONLY on success: cutting a release for a version that was just rolled
         # back is worse than not cutting one.
         return _run_after_hook(runner, config, env, subst_vars)
@@ -214,21 +214,28 @@ def _inspect(runner: Runner, manifests: str) -> tuple[list[dict], list[str]]:
     return objects, docs
 
 
-def _target_selectors(objects: list[dict], targets: list[str], ns: str) -> list[dict]:
-    """The pod selector of each target Deployment, from the render.
+def _target_selectors(objects: list[dict], targets: list[Workload], ns: str) -> list[dict]:
+    """The pod selector of each target, from the render. Warns of a target the rollout cannot judge.
 
     A target the render lacks has no selector, so the rollout's pod checks
-    cannot see its pods. Said once here rather than silently.
+    cannot see its pods. A StatefulSet with `OnDelete` never passes
+    `kubectl rollout status`, so the deploy will time out.
     """
-    names = [t.removeprefix("deployment/") for t in targets]
-    found = deployment_selectors(objects, names, ns)
-    for name in names:
-        if name not in found:
+    found = find_workloads(objects, targets, ns)
+    for w in targets:
+        obj = found.get(w)
+        if obj is None:
             print(
-                f"warning: deployment/{name} is not in the render; crash and stuck detection skip its pods",
+                f"warning: {w.target} is not in the render; crash and stuck detection skip its pods",
                 file=sys.stderr,
             )
-    return list(found.values())
+        elif ((obj.get("spec") or {}).get("updateStrategy") or {}).get("type") == "OnDelete":
+            print(
+                f"warning: {w.target} uses updateStrategy OnDelete, which `kubectl rollout status` cannot wait on; "
+                "this deploy will time out and roll back",
+                file=sys.stderr,
+            )
+    return [(found[w].get("spec") or {}).get("selector") or {} for w in targets if w in found]
 
 
 def _report_stuck(problems: list[PodProblem]) -> None:
@@ -304,7 +311,7 @@ def _run_after_hook(runner: Runner, cfg: Config, env, subst_vars: dict[str, str]
     return 0
 
 
-def _wait_for_rollout(runner: Runner, cfg: Config, ns: str, targets: list[str], selectors: list[dict]) -> bool:
+def _wait_for_rollout(runner: Runner, cfg: Config, ns: str, targets: list[Workload], selectors: list[dict]) -> bool:
     """Poll until rolled out, crash-looping, stuck, or timed out.
 
     The crash and stuck checks look only at pods the targets' `selectors`
@@ -317,7 +324,7 @@ def _wait_for_rollout(runner: Runner, cfg: Config, ns: str, targets: list[str], 
     stuck = StuckPods(rollout.stuck_grace)
     elapsed = 0
     while elapsed < rollout.max_wait:
-        if runner.run(["kubectl", "rollout", "status", *targets, "-n", ns, "--timeout=1s"]).ok:
+        if runner.run(["kubectl", "rollout", "status", *(w.target for w in targets), "-n", ns, "--timeout=1s"]).ok:
             return True
 
         pods = runner.run(["kubectl", "get", "pods", "-n", ns, "-o", "json"])
@@ -341,7 +348,7 @@ def _wait_for_rollout(runner: Runner, cfg: Config, ns: str, targets: list[str], 
         runner.sleep(rollout.poll_interval)
         elapsed += rollout.poll_interval
 
-    print(f"Deployment timed out after {rollout.max_wait}s")
+    print(f"Rollout timed out after {rollout.max_wait}s")
     return False
 
 
@@ -351,9 +358,9 @@ def _rollback(
     env,
     subst_vars: dict[str, str],
     prior: str,
-    targets: list[str],
+    targets: list[Workload],
 ) -> None:
-    """Re-run the prior-tag migration if applicable, then undo each deployment.
+    """Re-run the prior-tag migration if applicable, then undo each Deployment.
 
     The prior-tag re-migration is a no-op under additive-only schemas, and
     load-bearing for future data migrations tied to a schema version.
@@ -384,8 +391,9 @@ def _rollback(
                 print("Prior-tag migration failed; proceeding with rollout undo")
 
     # One at a time, in configured order.
-    for target in targets:
-        _ = runner.run(["kubectl", "rollout", "undo", target, "-n", env.namespace], capture=False)
+    for w in targets:
+        if w.kind == "Deployment":
+            _ = runner.run(["kubectl", "rollout", "undo", w.target, "-n", env.namespace], capture=False)
 
 
 def _prior_vars(

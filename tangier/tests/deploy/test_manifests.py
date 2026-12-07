@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import unittest
 
+from tangier.config import Workload
 from tangier.manifests import (
     Ref,
-    deployment_selectors,
+    find_workloads,
     inspect_argv,
     parse_objects,
     pass_one,
@@ -84,14 +85,20 @@ class TestPodRefs(unittest.TestCase):
 
 
 class TestSelectors(unittest.TestCase):
-    def test_reads_each_named_deployment_in_the_namespace(self) -> None:
+    def test_finds_each_named_workload_in_the_namespace(self) -> None:
         web = make_workload("Deployment", {}, "web")
-        web["spec"]["selector"] = {"matchLabels": {"app": "web"}}
+        db = make_workload("StatefulSet", {}, "db")
         other_ns = make_workload("Deployment", {}, "api", namespace="kube-system")
-        other_ns["spec"]["selector"] = {"matchLabels": {"app": "api"}}
         not_named = make_workload("Deployment", {}, "cron")
-        found = deployment_selectors([web, other_ns, not_named, make_configmap("web")], ["web", "api"], NS)
-        self.assertEqual(found, {"web": {"matchLabels": {"app": "web"}}})
+        objects = [web, db, other_ns, not_named, make_configmap("web")]
+        wanted = [Workload("Deployment", "web"), Workload("Deployment", "api"), Workload("StatefulSet", "db")]
+        found = find_workloads(objects, wanted, NS)
+        self.assertEqual(found, {Workload("Deployment", "web"): web, Workload("StatefulSet", "db"): db})
+
+    def test_matches_the_kind_as_well_as_the_name(self) -> None:
+        # A StatefulSet named `web` is not `deployment/web`.
+        web = make_workload("StatefulSet", {}, "web")
+        self.assertEqual(find_workloads([web], [Workload("Deployment", "web")], NS), {})
 
     def test_match_labels(self) -> None:
         selector = {"matchLabels": {"app": "web", "tier": "fe"}}
