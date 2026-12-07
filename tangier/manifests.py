@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from tangier.config import Workload
+
 PASS_ONE_LABEL = ("migrate-step", "pre")
 PASS_ONE_SELECTOR = "=".join(PASS_ONE_LABEL)
 INPUT_KINDS = ("ConfigMap", "Secret")
@@ -154,13 +156,14 @@ def pass_one(docs: list[str], objects: list[dict], default_ns: str) -> str:
     return "---\n".join(docs[i] for i in [*inputs, *labelled])
 
 
-def deployment_selectors(objects: list[dict], names: list[str], default_ns: str) -> dict[str, dict]:
-    """Each named Deployment's `spec.selector` from the render, by name. A name the render lacks is absent."""
-    out: dict[str, dict] = {}
+def find_workloads(objects: list[dict], workloads: list[Workload], default_ns: str) -> dict[Workload, dict]:
+    """Each of `workloads` as the render holds it. A workload the render lacks is absent."""
+    wanted = {(w.kind, w.name): w for w in workloads}
+    out: dict[Workload, dict] = {}
     for obj in objects:
-        name = (obj.get("metadata") or {}).get("name", "")
-        if obj.get("kind") == "Deployment" and name in names and _namespace(obj, default_ns) == default_ns:
-            out[name] = (obj.get("spec") or {}).get("selector") or {}
+        workload = wanted.get((obj.get("kind", ""), (obj.get("metadata") or {}).get("name", "")))
+        if workload and _namespace(obj, default_ns) == default_ns:
+            out[workload] = obj
     return out
 
 
