@@ -18,6 +18,9 @@ Step 2 is what lets a first deploy into an empty namespace work: the Job's input
 pod starts, so they do not need the `migrate-step=pre` label. A ConfigMap or Secret that is not in
 the render, such as one secretmgr provides, must already exist.
 
+With no Deployment or StatefulSet in `[k8s.*]`, the deploy warns, skips step 4 and the rollback,
+and exits 0.
+
 A migration failure exits 1 with no rollback: nothing has touched the workloads yet, so the old
 pods still serve. A Job with a `Failed` condition stops the wait at once. A rollout that times out
 or crash-loops re-runs the prior version's migration, rolls each Deployment back, and exits 1.

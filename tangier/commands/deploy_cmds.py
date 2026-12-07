@@ -191,6 +191,10 @@ def cmd_deploy(config: Config, args: argparse.Namespace) -> int:
     if not result.ok:
         print(f"kubectl apply (pass 2) returned {result.returncode}", file=sys.stderr)
 
+    if not targets:
+        print("warning: no [k8s.*] workloads are configured, so nothing to wait for", file=sys.stderr)
+        return _run_after_hook(runner, config, env, subst_vars)
+
     if _wait_for_rollout(runner, config, ns, targets, _target_selectors(objects, targets, ns)):
         print("All workloads rolled out successfully")
         # ONLY on success: cutting a release for a version that was just rolled
