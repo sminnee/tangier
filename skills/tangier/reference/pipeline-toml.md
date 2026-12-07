@@ -14,7 +14,7 @@ Each top-level table is a tag, except these reserved names:
 | `registry` | Where images are pushed. |
 | `runners` | How `changemap explain` renders each items list. |
 | `image` | How each bucket's image builds. |
-| `k8s` | Which deployments each bucket's image backs. |
+| `k8s` | Which Deployments and StatefulSets each bucket's image backs. |
 | `deploy` | Deploy environments, rollout tuning and the after-deploy hook. |
 | `tailnet` | How CI reaches a `tailnet` environment's cluster. |
 | `aws-ssm` | How CI reaches an `aws-ssm` environment's cluster. |
@@ -124,17 +124,27 @@ The key must name a SHA bucket. A bucket with no `[image.*]` table still hashes,
 
 ```toml
 [k8s.smartypants]
-deployments = ["smartypants", "smartypants-worker"]
-container   = "server"
+deployments  = ["smartypants", "smartypants-worker"]
+statefulsets = ["smartypants-cache"]
+container    = "server"
 ```
 
 The key must name a SHA bucket. `tangier deploy` reads it to roll out and roll back.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `deployments` | `[<bucket>]` | Deployments that run this image. |
+| `deployments` | `[<bucket>]`, or `[]` when `statefulsets` is set | Deployments that run this image. |
+| `statefulsets` | `[]` | StatefulSets that run this image. |
 | `container` | `"server"` | The container that carries the image tag. |
 | `version_var` | `<BUCKET>_VERSION` | The variable the manifests reference. |
+
+A failed deploy applies each StatefulSet back as it was, then deletes its pods stuck on the failed
+revision. That delete needs `delete` on `pods`. A StatefulSet must use the `RollingUpdate` update
+strategy. A bucket's live tag, for `--compare-env` and `--summary`, comes from its first
+Deployment, or its first StatefulSet when it has none.
+
+A tangier release older than the `statefulsets` key rejects it. Bump
+`tangier-version` in the workflows when you add it.
 
 The version variable is the bucket name upper-cased, with `-` as `_`, plus `_VERSION`:
 `astronort-lector` gives `ASTRONORT_LECTOR_VERSION`.

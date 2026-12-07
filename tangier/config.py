@@ -94,6 +94,24 @@ class ImageSpec:
     secrets: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class Workload:
+    """A Deployment or StatefulSet that a deploy waits on and rolls back."""
+
+    kind: Literal["Deployment", "StatefulSet"]
+    name: str
+
+    @property
+    def resource(self) -> str:
+        """The kubectl resource type: `deployment` or `statefulset`."""
+        return self.kind.lower()
+
+    @property
+    def target(self) -> str:
+        """`<resource>/<name>`, as kubectl takes it."""
+        return f"{self.resource}/{self.name}"
+
+
 @dataclass
 class K8sSpec:
     """`[k8s.<bucket>]` — the cluster objects a bucket's image backs.
@@ -107,6 +125,18 @@ class K8sSpec:
     deployments: list[str]
     container: str = "server"
     version_var: str = ""
+    statefulsets: list[str] = field(default_factory=list)
+
+    @property
+    def workloads(self) -> list[Workload]:
+        """Each Deployment, then each StatefulSet, in config order."""
+        return [Workload("Deployment", n) for n in self.deployments] + [
+            Workload("StatefulSet", n) for n in self.statefulsets
+        ]
+
+    def live_workload(self) -> Workload | None:
+        """The workload whose image tag is this bucket's live tag: the first Deployment, else the first StatefulSet."""
+        return next(iter(self.workloads), None)
 
 
 @dataclass
@@ -418,14 +448,20 @@ def _parse_k8s(path: str, body: dict[str, Any]) -> dict[str, K8sSpec]:
     out: dict[str, K8sSpec] = {}
     for bucket, spec in body.items():
         spec = _require_table(path, f"k8s.{bucket}", spec)
-        _check_keys(path, f"k8s.{bucket}", spec, {"deployments", "container", "version_var"})
-        deployments = (
-            _coerce_str_or_list(path, f"k8s.{bucket}", "deployments", spec["deployments"])
-            if "deployments" in spec
-            else [bucket]
+        _check_keys(path, f"k8s.{bucket}", spec, {"deployments", "statefulsets", "container", "version_var"})
+        statefulsets = (
+            _coerce_str_or_list(path, f"k8s.{bucket}", "statefulsets", spec["statefulsets"])
+            if "statefulsets" in spec
+            else []
         )
+        # `deployment/<bucket>` is the default only when the table names no workload at all.
+        if "deployments" in spec:
+            deployments = _coerce_str_or_list(path, f"k8s.{bucket}", "deployments", spec["deployments"])
+        else:
+            deployments = [] if statefulsets else [bucket]
         out[bucket] = K8sSpec(
             deployments=deployments,
+            statefulsets=statefulsets,
             container=_as_str(path, f"k8s.{bucket}", "container", spec.get("container", "server")),
             version_var=_as_str(path, f"k8s.{bucket}", "version_var", spec.get("version_var", "")),
         )

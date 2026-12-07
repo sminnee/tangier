@@ -12,20 +12,30 @@ path to it. All three read the same `pipeline.toml`. Keys are in the
 2. Apply the migration Job, the objects labelled `migrate-step=pre`, together with the ConfigMaps
    and Secrets from the render that the Job's pod reads. Wait for the Job.
 3. Apply everything, from the same rendered bytes. Re-applying step 2's objects is then a no-op.
-4. Wait for every deployment to roll out.
+4. Wait for every Deployment and StatefulSet in `[k8s.*]` to roll out.
 
 Step 2 is what lets a first deploy into an empty namespace work: the Job's inputs exist before its
 pod starts, so they do not need the `migrate-step=pre` label. A ConfigMap or Secret that is not in
 the render, such as one secretmgr provides, must already exist.
 
-A migration failure exits 1 with no rollback: nothing has touched the deployments yet, so the old
+With no Deployment or StatefulSet in `[k8s.*]`, the deploy warns, skips step 4 and the rollback,
+and exits 0.
+
+A migration failure exits 1 with no rollback: nothing has touched the workloads yet, so the old
 pods still serve. A Job with a `Failed` condition stops the wait at once. A rollout that times out
-or crash-loops re-runs the prior version's migration, rolls each deployment back, and exits 1.
+or crash-loops re-runs the prior version's migration, rolls each Deployment back, and exits 1.
+
+A StatefulSet rolls back differently. Before it applies anything, the deploy reads each StatefulSet
+in `[k8s.*]`. On failure it applies that copy back, then deletes the StatefulSet's pods that are
+not Ready and run another revision. Kubernetes calls this a forced rollback: with the default `OrderedReady` pod
+policy, the controller waits for a broken pod to become Ready before it replaces it, and that never
+happens. The delete needs `delete` on `pods`. Without it, the deploy prints the pods to delete by
+hand. A StatefulSet that the deploy created is left as it is.
 
 Both waits also stop when a container stays in `CreateContainerConfigError`, `ImagePullBackOff` or
 `ErrImagePull` for longer than `[deploy.rollout] stuck_grace` (default 60 seconds), and print the
 kubelet's message. Waiting longer would not help: the kubelet retries those forever. The rollout
-wait looks only at the pods of the `[k8s.*]` deployments, through each one's selector in the render,
+wait looks only at the pods of the `[k8s.*]` workloads, through each one's selector in the render,
 so another app's broken pod in the namespace does not roll the deploy back.
 
 ```toml
@@ -36,8 +46,12 @@ migration_job = "smartypants-migrate-${SMARTYPANTS_VERSION}"
 migration_version_bucket = "smartypants"
 
 [k8s.smartypants]
-deployments = ["smartypants", "smartypants-worker"]
+deployments  = ["smartypants", "smartypants-worker"]
+statefulsets = ["smartypants-cache"]
 ```
+
+A StatefulSet must keep the default `updateStrategy` of `RollingUpdate`. `kubectl rollout status`
+refuses `OnDelete`, so such a deploy always times out. The deploy warns when it finds one.
 
 Read-only modes show what a deploy would do:
 
@@ -89,7 +103,7 @@ when given `registry-password` or `aws-role-arn`.
   `<bucket>:<tag>`.
 - `--render` and `--versions` look the digests up too.
 - On a rollback, the prior-tag migration uses the prior tag's digest. If that lookup fails, the
-  deploy skips the migration and still rolls each deployment back.
+  deploy skips the migration and still rolls each Deployment and StatefulSet back.
 
 With `digests` off, `${X_DIGEST}` is not substituted, so a manifest that uses it fails at apply.
 

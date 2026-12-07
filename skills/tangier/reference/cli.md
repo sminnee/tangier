@@ -173,7 +173,7 @@ tangier deploy --compare-env <env>
 | `--summary` | Write that table to `$GITHUB_STEP_SUMMARY`, or stdout, before deploying. Not with the read-only flags. |
 | `--head REF` | Compute versions at this commit. |
 
-Exit codes: 0 rolled out; 1 a migration or rollout failure, or a stuck pod; 2 unknown environment,
+Exit codes: 0 rolled out, or no `[k8s.*]` workloads to wait for; 1 a migration or rollout failure, or a stuck pod; 2 unknown environment,
 bad config, no `kubectl`, a failed `[deploy] digests` lookup, or a render kubectl cannot read. A
 fatal `[deploy] after` hook that fails also exits non-zero.
 

@@ -17,7 +17,7 @@ import string
 from dataclasses import dataclass
 
 from tangier.changemap import buckets, sha_for_bucket
-from tangier.config import Config, DeployEnv, digest_var_for, version_var_for
+from tangier.config import Config, DeployEnv, Workload, digest_var_for, version_var_for
 from tangier.image import digest_argv, image_ref, parse_image_tag
 from tangier.manifests import selects
 from tangier.runner import Runner
@@ -221,7 +221,7 @@ def pods_matching(pods_json: str, selectors: list[dict]) -> str:
     """The `kubectl get pods -o json` payload cut to the pods any of `selectors` matches.
 
     Scopes the rollout's crash and stuck checks to the deploy's own
-    Deployments, so a broken pod of another app in the namespace cannot fail
+    workloads, so a broken pod of another app in the namespace cannot fail
     the deploy and roll back healthy workloads.
     """
     items = [
@@ -259,13 +259,16 @@ def find_crashing_pods(pods_json: str, threshold: int) -> list[PodProblem]:
     return problems
 
 
-def deployment_targets(cfg: Config) -> list[str]:
-    """`deployment/<name>` for every configured k8s workload, in config order."""
-    out: list[str] = []
-    for bucket in sorted(cfg.k8s):
-        for dep in cfg.k8s[bucket].deployments:
-            out.append(f"deployment/{dep}")
-    return out
+def workloads(cfg: Config) -> list[Workload]:
+    """Every configured Deployment, then every StatefulSet, each in bucket order."""
+    every = [w for b in sorted(cfg.k8s) for w in cfg.k8s[b].workloads]
+    return [w for w in every if w.kind == "Deployment"] + [w for w in every if w.kind == "StatefulSet"]
+
+
+def _image_tag(containers: list[dict], container: str) -> str:
+    """The tag of the image in `container`, or in the first container when none has that name."""
+    chosen = next((c for c in containers if c.get("name") == container), containers[0])
+    return parse_image_tag(chosen.get("image", ""))
 
 
 def prior_version(runner: Runner, env: DeployEnv, cfg: Config) -> str:
@@ -278,11 +281,13 @@ def prior_version(runner: Runner, env: DeployEnv, cfg: Config) -> str:
     if not bucket:
         return ""
     spec = cfg.k8s.get(bucket)
-    if spec is None or not spec.deployments:
+    workload = spec.live_workload() if spec else None
+    if workload is None:
         return ""
-    deployment = spec.deployments[0]
     jsonpath = f'{{.spec.template.spec.containers[?(@.name=="{spec.container}")].image}}'
-    result = runner.run(["kubectl", "get", "deployment", deployment, "-n", env.namespace, "-o", f"jsonpath={jsonpath}"])
+    result = runner.run(
+        ["kubectl", "get", workload.resource, workload.name, "-n", env.namespace, "-o", f"jsonpath={jsonpath}"]
+    )
     if not result.ok:
         return ""
     return parse_image_tag(result.stdout.strip())
@@ -293,32 +298,108 @@ def deployed_versions(runner: Runner, cfg: Config, namespace: str) -> dict[str, 
 
     Driven by `[k8s.*]` rather than a hand-maintained dict, which is what fixes
     the gap where a service present in the config was silently absent from the
-    comparison.
+    comparison. A bucket's tag comes from `K8sSpec.live_workload`.
     """
-    names = [spec.deployments[0] for spec in cfg.k8s.values() if spec.deployments]
-    if not names:
-        return {}
-    result = runner.run(["kubectl", "get", "deployment", "-n", namespace, *names, "-o", "json"])
-    if not result.ok:
-        return {}
-    try:
-        data = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError:
-        return {}
+    live = {bucket: w for bucket, spec in cfg.k8s.items() if (w := spec.live_workload())}
     # The image-carrying container is not always first — that is what
     # `[k8s.*] container` exists to say — so index the raw containers and let
     # each bucket pick its own by name.
-    containers_by_deployment: dict[str, list[dict]] = {}
-    for item in data.get("items", []):
-        name = item.get("metadata", {}).get("name", "")
-        containers_by_deployment[name] = item.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
-    out: dict[str, str] = {}
-    for bucket, spec in cfg.k8s.items():
-        if not spec.deployments:
+    containers: dict[Workload, list[dict]] = {}
+    for kind in sorted({w.kind for w in live.values()}):
+        names = [w.name for w in live.values() if w.kind == kind]
+        result = runner.run(["kubectl", "get", kind.lower(), "-n", namespace, *names, "-o", "json"])
+        if not result.ok:
             continue
-        containers = containers_by_deployment.get(spec.deployments[0])
-        if not containers:
+        try:
+            data = json.loads(result.stdout or "{}")
+        except json.JSONDecodeError:
             continue
-        chosen = next((c for c in containers if c.get("name") == spec.container), containers[0])
-        out[bucket] = parse_image_tag(chosen.get("image", ""))
+        for item in data.get("items", []):
+            name = item.get("metadata", {}).get("name", "")
+            containers[Workload(kind, name)] = (
+                item.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+            )
+    return {
+        bucket: _image_tag(found, cfg.k8s[bucket].container)
+        for bucket, w in live.items()
+        if (found := containers.get(w))
+    }
+
+
+def statefulset_snapshots(runner: Runner, cfg: Config, namespace: str) -> tuple[dict[str, dict | None], dict[str, str]]:
+    """Each configured StatefulSet as the cluster holds it now, read BEFORE any apply.
+
+    Returns the copies by name, and the names that could not be read with
+    kubectl's error. A rollback applies the copies back. None means the
+    StatefulSet did not exist, so there is nothing to restore.
+
+    One `get` per StatefulSet, so one missing does not hide the others.
+    """
+    saved: dict[str, dict | None] = {}
+    unreadable: dict[str, str] = {}
+    for name in [w.name for w in workloads(cfg) if w.kind == "StatefulSet"]:
+        result = runner.run(
+            ["kubectl", "get", "statefulset", name, "-n", namespace, "-o", "json", "--ignore-not-found"]
+        )
+        if not result.ok:
+            unreadable[name] = result.stderr.strip() or f"exit {result.returncode}"
+            continue
+        if not result.stdout.strip():
+            saved[name] = None
+            continue
+        try:
+            obj = json.loads(result.stdout)
+        except json.JSONDecodeError as e:
+            unreadable[name] = f"unreadable JSON: {e}"
+            continue
+        saved[name] = obj
+    return saved, unreadable
+
+
+# Metadata the API server sets. Applying it back is rejected or fights the server.
+_SERVER_METADATA = ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields", "selfLink")
+_LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+
+
+def restorable(obj: dict) -> dict:
+    """A live object cut to what `kubectl apply` can put back: no `status`, no server-set metadata.
+
+    The last-applied annotation goes too: apply writes a fresh one from this object.
+    """
+    out = {k: v for k, v in obj.items() if k != "status"}
+    meta = {k: v for k, v in (obj.get("metadata") or {}).items() if k not in _SERVER_METADATA}
+    annotations = {k: v for k, v in (meta.get("annotations") or {}).items() if k != _LAST_APPLIED}
+    if annotations:
+        meta["annotations"] = annotations
+    else:
+        meta.pop("annotations", None)
+    out["metadata"] = meta
+    return out
+
+
+def _ready(pod: dict) -> bool:
+    conditions = (pod.get("status") or {}).get("conditions") or []
+    return any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+
+
+def stale_pods(pods_json: str, saved: dict) -> list[str]:
+    """The pods of StatefulSet `saved` that are not Ready and run neither of its revisions.
+
+    A Ready pod is left alone: the controller rolls it back by itself. So is a
+    pod another controller owns, a pod with no `controller-revision-hash`, and
+    every pod when `saved` records no revision.
+    """
+    name = (saved.get("metadata") or {}).get("name", "")
+    status = saved.get("status") or {}
+    revisions = {r for r in (status.get("currentRevision"), status.get("updateRevision")) if r}
+    if not revisions:
+        return []
+    selector = (saved.get("spec") or {}).get("selector") or {}
+    out: list[str] = []
+    for item in _pod_items(pods_matching(pods_json, [selector])):
+        meta = item.get("metadata", {})
+        owned = any(o.get("kind") == "StatefulSet" and o.get("name") == name for o in meta.get("ownerReferences") or [])
+        current = (meta.get("labels") or {}).get("controller-revision-hash")
+        if owned and current and current not in revisions and not _ready(item):
+            out.append(meta.get("name", ""))
     return out
