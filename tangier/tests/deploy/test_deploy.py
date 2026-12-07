@@ -147,6 +147,19 @@ SAVED_DB = {
 }
 
 
+def _db_pod(name: str, revision: str | None, *, ready: bool = False, owner: str = "scanner-db") -> dict:
+    """A pod of the `scanner-db` StatefulSet's labels, owned by `owner`, on `revision`."""
+    labels = {"app": "scanner-db"} | ({"controller-revision-hash": revision} if revision else {})
+    return {
+        "metadata": {"name": name, "labels": labels, "ownerReferences": [{"kind": "StatefulSet", "name": owner}]},
+        "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]},
+    }
+
+
+def _pod_list(*pods: dict) -> str:
+    return json.dumps({"items": list(pods)})
+
+
 def _render_of(objects) -> tuple[list[str], str]:
     """The YAML documents for `objects`, and the render that joins them. JSON is valid YAML."""
     docs = [json.dumps(o) + "\n" for o in objects]
@@ -297,11 +310,13 @@ class TestDeploySequence(unittest.TestCase):
         _rc, _out = _run(_cfg(), runner)
         seq = [" ".join(c[:3]) for c in runner.calls]
         get_prior = seq.index("kubectl get deployment")
+        snapshot = seq.index("kubectl get statefulset")
         first_apply = seq.index("kubectl apply -f")
         wait = seq.index("kubectl get job")
         rollout = seq.index("kubectl rollout status")
-        # The prior tag must be read BEFORE anything is applied.
+        # The prior tag and the StatefulSet copy must be read BEFORE anything is applied.
         self.assertLess(get_prior, first_apply)
+        self.assertLess(snapshot, first_apply)
         self.assertLess(first_apply, wait)
         self.assertLess(wait, rollout)
 
@@ -648,13 +663,135 @@ class TestRolloutAndRollback(unittest.TestCase):
             ["deployment/core", "deployment/core-worker", "deployment/scanner"],
         )
 
+    def _failed(self, responses: dict | None = None) -> tuple[int, str, str, RecordingRunner]:
+        """A deploy whose rollout times out, so it rolls back."""
+        runner = RecordingRunner({**OK_RESPONSES, ("kubectl", "rollout", "status"): Result(1), **(responses or {})})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, out = _run(_cfg(), runner)
+        return rc, out, err.getvalue(), runner
+
+    def test_rollback_applies_the_saved_statefulset_without_server_fields(self) -> None:
+        rc, out, _err, runner = self._failed()
+        self.assertEqual(rc, 1)
+        self.assertIn("Restoring statefulset/scanner-db as it was before the deploy", out)
+        self.assertEqual(
+            [c for c in runner.calls if c[:2] == ["kubectl", "apply"]][-1],
+            ["kubectl", "apply", "-f", "-", "-n", "ns-uat"],
+        )
+        restored = json.loads([i for i in runner.stdins if i is not None][-1])
+        self.assertEqual(
+            restored,
+            {
+                "apiVersion": "apps/v1",
+                "kind": "StatefulSet",
+                "metadata": {
+                    "name": "scanner-db",
+                    "namespace": "ns-uat",
+                    "labels": {"app": "scanner-db"},
+                    "annotations": {"team": "data"},
+                },
+                "spec": SAVED_DB["spec"],
+            },
+        )
+
+    def test_an_annotations_map_left_empty_is_dropped(self) -> None:
+        saved = {**SAVED_DB, "metadata": {"name": "scanner-db", "annotations": {LAST_APPLIED: "{}"}}}
+        _rc, _out, _err, runner = self._failed({("kubectl", "get", "statefulset"): Result(0, json.dumps(saved))})
+        restored = json.loads([i for i in runner.stdins if i is not None][-1])
+        self.assertEqual(restored["metadata"], {"name": "scanner-db"})
+
+    def test_rollback_deletes_only_the_statefulsets_unready_pods_on_another_revision(self) -> None:
+        pods = _pod_list(
+            _db_pod("scanner-db-0", "scanner-db-old"),
+            _db_pod("scanner-db-1", "scanner-db-new", ready=True),
+            _db_pod("scanner-db-2", "scanner-db-new"),
+            _db_pod("scanner-db-3", None),
+            _db_pod("lookalike-0", "lookalike-new", owner="lookalike"),
+        )
+        rc, out, _err, runner = self._failed({("kubectl", "get", "pods"): Result(0, pods)})
+        self.assertEqual(rc, 1)
+        deletes = [c for c in runner.calls if c[:3] == ["kubectl", "delete", "pod"]]
+        self.assertEqual(deletes, [["kubectl", "delete", "pod", "scanner-db-2", "-n", "ns-uat"]])
+        self.assertIn("on the failed revision: scanner-db-2", out)
+
+    def test_pods_on_the_saved_current_revision_are_kept(self) -> None:
+        # A StatefulSet mid-rollout before the deploy has pods on both revisions.
+        saved = {**SAVED_DB, "status": {"currentRevision": "scanner-db-older", "updateRevision": "scanner-db-old"}}
+        pods = _pod_list(_db_pod("scanner-db-0", "scanner-db-older"))
+        _rc, _out, _err, runner = self._failed(
+            {
+                ("kubectl", "get", "statefulset"): Result(0, json.dumps(saved)),
+                ("kubectl", "get", "pods"): Result(0, pods),
+            }
+        )
+        self.assertEqual([c for c in runner.calls if c[:3] == ["kubectl", "delete", "pod"]], [])
+
+    def test_a_saved_copy_with_no_revision_deletes_no_pods(self) -> None:
+        saved = {k: v for k, v in SAVED_DB.items() if k != "status"}
+        _rc, _out, _err, runner = self._failed(
+            {
+                ("kubectl", "get", "statefulset"): Result(0, json.dumps(saved)),
+                ("kubectl", "get", "pods"): Result(0, _pod_list(_db_pod("scanner-db-0", "scanner-db-new"))),
+            }
+        )
+        self.assertEqual([c for c in runner.calls if c[:3] == ["kubectl", "delete", "pod"]], [])
+
+    def test_a_failed_restore_deletes_no_pods(self) -> None:
+        # Pods deleted under the failed template would come back on the broken revision.
+        rc, _out, err, runner = self._failed(
+            {
+                ("kubectl", "apply"): [Result(0), Result(0), Result(1, "", "invalid")],
+                ("kubectl", "get", "pods"): Result(0, _pod_list(_db_pod("scanner-db-0", "scanner-db-new"))),
+            }
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("could not restore statefulset/scanner-db", err)
+        self.assertEqual([c for c in runner.calls if c[:3] == ["kubectl", "delete", "pod"]], [])
+
+    def test_a_failed_pod_listing_after_the_restore_names_the_revision(self) -> None:
+        rc, _out, err, _runner = self._failed({("kubectl", "get", "pods"): Result(1)})
+        self.assertEqual(rc, 1)
+        self.assertIn("delete its pods not on revision scanner-db-old by hand", err)
+
+    def test_a_failed_pod_delete_names_the_pods_and_still_exits_1(self) -> None:
+        pods = _pod_list(_db_pod("scanner-db-0", "scanner-db-new"))
+        rc, _out, err, _runner = self._failed(
+            {
+                ("kubectl", "get", "pods"): Result(0, pods),
+                ("kubectl", "delete", "pod"): Result(1, "", "pods is forbidden"),
+            }
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("pods is forbidden", err)
+        self.assertIn("kubectl delete pod scanner-db-0 -n ns-uat", err)
+
+    def test_a_statefulset_new_in_this_deploy_is_not_restored(self) -> None:
+        # `--ignore-not-found` prints nothing for a missing object.
+        rc, out, err, runner = self._failed({("kubectl", "get", "statefulset"): Result(0, "")})
+        self.assertEqual(rc, 1)
+        self.assertIn("statefulset/scanner-db did not exist before the deploy", out)
+        self.assertEqual(err, "")
+        # Pass 1 and pass 2 only: no restore apply.
+        self.assertEqual(len([c for c in runner.calls if c[:2] == ["kubectl", "apply"]]), 2)
+        self.assertEqual([c for c in runner.calls if c[:3] == ["kubectl", "delete", "pod"]], [])
+
+    def test_an_unreadable_statefulset_warns_and_the_deploy_goes_on(self) -> None:
+        rc, _out, err, runner = self._failed({("kubectl", "get", "statefulset"): Result(1, "", "forbidden")})
+        self.assertEqual(rc, 1)
+        self.assertIn("could not read statefulset/scanner-db; a rollback cannot restore it: forbidden", err)
+        self.assertIn("no pre-deploy copy of statefulset/scanner-db; restore it by hand", err)
+        self.assertEqual(len([c for c in runner.calls if c[:2] == ["kubectl", "apply"]]), 2)
+
     def test_prior_tag_migration_reads_a_statefulset_only_bucket(self) -> None:
         cfg = _cfg(**{"k8s.core": {"statefulsets": ["core-db"], "container": "server"}})
         runner = RecordingRunner(
             {
                 **OK_RESPONSES,
                 ("kubectl", "rollout", "status"): Result(1),
+                # The jsonpath read of the prior tag; the snapshot's `-o json` read keeps OK_RESPONSES' reply.
                 ("kubectl", "get", "statefulset", "core-db", "-n", "ns-uat", "-o"): Result(0, "r/ns/core:v1"),
+                ("kubectl", "get", "statefulset", "core-db", "-n", "ns-uat", "-o", "json"): Result(0, ""),
             }
         )
         with contextlib.redirect_stderr(io.StringIO()):

@@ -324,3 +324,82 @@ def deployed_versions(runner: Runner, cfg: Config, namespace: str) -> dict[str, 
         for bucket, w in live.items()
         if (found := containers.get(w))
     }
+
+
+def statefulset_snapshots(runner: Runner, cfg: Config, namespace: str) -> tuple[dict[str, dict | None], dict[str, str]]:
+    """Each configured StatefulSet as the cluster holds it now, read BEFORE any apply.
+
+    Returns the copies by name, and the names that could not be read with
+    kubectl's error. A rollback applies the copies back. None means the
+    StatefulSet did not exist, so there is nothing to restore.
+
+    One `get` per StatefulSet, so one missing does not hide the others.
+    """
+    saved: dict[str, dict | None] = {}
+    unreadable: dict[str, str] = {}
+    for name in [w.name for w in workloads(cfg) if w.kind == "StatefulSet"]:
+        result = runner.run(
+            ["kubectl", "get", "statefulset", name, "-n", namespace, "-o", "json", "--ignore-not-found"]
+        )
+        if not result.ok:
+            unreadable[name] = result.stderr.strip() or f"exit {result.returncode}"
+            continue
+        if not result.stdout.strip():
+            saved[name] = None
+            continue
+        try:
+            obj = json.loads(result.stdout)
+        except json.JSONDecodeError as e:
+            unreadable[name] = f"unreadable JSON: {e}"
+            continue
+        saved[name] = obj
+    return saved, unreadable
+
+
+# Metadata the API server sets. Applying it back is rejected or fights the server.
+_SERVER_METADATA = ("resourceVersion", "uid", "creationTimestamp", "generation", "managedFields", "selfLink")
+_LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+
+
+def restorable(obj: dict) -> dict:
+    """A live object cut to what `kubectl apply` can put back: no `status`, no server-set metadata.
+
+    The last-applied annotation goes too: apply writes a fresh one from this object.
+    """
+    out = {k: v for k, v in obj.items() if k != "status"}
+    meta = {k: v for k, v in (obj.get("metadata") or {}).items() if k not in _SERVER_METADATA}
+    annotations = {k: v for k, v in (meta.get("annotations") or {}).items() if k != _LAST_APPLIED}
+    if annotations:
+        meta["annotations"] = annotations
+    else:
+        meta.pop("annotations", None)
+    out["metadata"] = meta
+    return out
+
+
+def _ready(pod: dict) -> bool:
+    conditions = (pod.get("status") or {}).get("conditions") or []
+    return any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+
+
+def stale_pods(pods_json: str, saved: dict) -> list[str]:
+    """The pods of StatefulSet `saved` that are not Ready and run neither of its revisions.
+
+    A Ready pod is left alone: the controller rolls it back by itself. So is a
+    pod another controller owns, a pod with no `controller-revision-hash`, and
+    every pod when `saved` records no revision.
+    """
+    name = (saved.get("metadata") or {}).get("name", "")
+    status = saved.get("status") or {}
+    revisions = {r for r in (status.get("currentRevision"), status.get("updateRevision")) if r}
+    if not revisions:
+        return []
+    selector = (saved.get("spec") or {}).get("selector") or {}
+    out: list[str] = []
+    for item in _pod_items(pods_matching(pods_json, [selector])):
+        meta = item.get("metadata", {})
+        owned = any(o.get("kind") == "StatefulSet" and o.get("name") == name for o in meta.get("ownerReferences") or [])
+        current = (meta.get("labels") or {}).get("controller-revision-hash")
+        if owned and current and current not in revisions and not _ready(item):
+            out.append(meta.get("name", ""))
+    return out

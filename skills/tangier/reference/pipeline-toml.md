@@ -138,7 +138,9 @@ The key must name a SHA bucket. `tangier deploy` reads it to roll out and roll b
 | `container` | `"server"` | The container that carries the image tag. |
 | `version_var` | `<BUCKET>_VERSION` | The variable the manifests reference. |
 
-A StatefulSet must use the `RollingUpdate` update strategy. A bucket's live tag, for `--compare-env` and `--summary`, comes from its first
+A failed deploy applies each StatefulSet back as it was, then deletes its pods stuck on the failed
+revision. That delete needs `delete` on `pods`. A StatefulSet must use the `RollingUpdate` update
+strategy. A bucket's live tag, for `--compare-env` and `--summary`, comes from its first
 Deployment, or its first StatefulSet when it has none.
 
 A tangier release older than the `statefulsets` key rejects it. Bump
