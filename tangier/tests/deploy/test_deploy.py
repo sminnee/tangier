@@ -617,6 +617,20 @@ class TestAfterHookExecution(unittest.TestCase):
 
 
 class TestRolloutAndRollback(unittest.TestCase):
+    def test_no_workloads_skips_the_wait_and_succeeds(self) -> None:
+        # `kubectl rollout status` with no resource always fails, so waiting
+        # would burn max_wait and roll back a deploy that has applied.
+        tables = {k: v for k, v in CONFIG_TABLES.items() if not k.startswith("k8s.")}
+        runner = RecordingRunner(OK_RESPONSES)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, out = _run(make_config(**tables), runner)
+        self.assertEqual(rc, 0)
+        self.assertIn("nothing to wait for", err.getvalue())
+        self.assertNotIn("Rolling back", out)
+        self.assertEqual([c for c in runner.calls if c[:2] == ["kubectl", "rollout"]], [])
+        self.assertEqual(len([c for c in runner.calls if c[:2] == ["kubectl", "apply"]]), 2)
+
     def test_rollout_retries_then_succeeds(self) -> None:
         runner = RecordingRunner({**OK_RESPONSES, ("kubectl", "rollout", "status"): [Result(1), Result(1), Result(0)]})
         rc, out = _run(_cfg(), runner)
