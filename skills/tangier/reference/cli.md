@@ -188,7 +188,7 @@ fatal `[deploy] after` hook that fails also exits non-zero.
 
 | Command | Behaviour |
 | --- | --- |
-| `connect show <env>` | Print `connect=<method>` as `$GITHUB_OUTPUT` lines, and for `aws-ssm` also `aws-role=` and `aws-region=`. An unknown environment exits 2 and lists the known ones. |
+| `connect show <env>` | Print `connect=<method>` as `$GITHUB_OUTPUT` lines, and for `aws-ssm` also `aws-role=` and `aws-region=`. `<env>` is a `[deploy.<env>]` or a connection-only `[aws-ssm.<env>]`. An unknown environment exits 2 and lists both kinds. |
 | `connect open <env> [--dir DIR]` | For an `aws-ssm` environment: pick a running node named `node_tag` that SSM reports online, start the port-forward in the background, write a mode-600 kubeconfig, and print its path once the local port answers. The token command carries `--role-arn` unless the caller already is the role, and runs under `AWS_PROFILE` when that is set. A failure names its cause, leaves no session running, and exits 2; so does another method. `DIR` defaults to a new directory under `$RUNNER_TEMP`, else `~/.kube/tangier/<env>`, which each run overwrites. |
 
 ## `gate`

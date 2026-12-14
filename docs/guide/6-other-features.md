@@ -172,6 +172,15 @@ tag = "tag:astronort-prod-deploy"
 The `deploy` action reads the method with `tangier connect show <env>` and runs only that method's
 steps.
 
+An `[aws-ssm.<env>]` table with no `[deploy.<env>]` is a connection-only environment. You can open
+it, but not deploy to it. It suits a scope no deploy environment covers, such as a
+cluster-admin role:
+
+```toml
+[aws-ssm.cluster]
+role = "arn:aws:iam::606311892834:role/ci/askastro-deploy-cluster"
+```
+
 To break glass from a laptop, sign in with a profile that can use SSM and EC2 on the cluster's nodes
 and can assume the role, then open the same tunnel CI uses:
 

@@ -251,8 +251,10 @@ class AwsSsmSettings:
 
     Scalars on `[aws-ssm]` are defaults, and an `[aws-ssm.<env>]` table
     overrides them, as for `[tailnet]`. `envs` holds the merged record of each
-    deploy environment whose `connect` is `aws-ssm`, built once the whole
-    config is read; `tables` holds the raw `[aws-ssm.<env>]` tables.
+    deploy environment whose `connect` is `aws-ssm`, and of each
+    connection-only environment (an `[aws-ssm.<env>]` table with no
+    `[deploy.<env>]`), built once the whole config is read; `tables` holds the
+    raw `[aws-ssm.<env>]` tables.
     """
 
     defaults: dict[str, str | int] = field(default_factory=dict)
@@ -871,16 +873,18 @@ def _parse_aws_ssm(path: str, body: dict[str, Any]) -> AwsSsmSettings:
 def _resolve_aws_ssm_envs(cfg: Config, path: str) -> None:
     """Merge each `aws-ssm` environment's settings, failing the load when a required key is missing."""
     settings = cfg.aws_ssm
-    for name, env in sorted(cfg.deploy.envs.items()):
-        if env.connect != "aws-ssm":
-            continue
+    names = [name for name, env in cfg.deploy.envs.items() if env.connect == "aws-ssm"]
+    names += [name for name in settings.tables if name not in cfg.deploy.envs]
+    for name in sorted(names):
         merged = {**settings.defaults, **settings.tables.get(name, {})}
         missing = [k for k in _AWS_SSM_REQUIRED if k not in merged]
         if missing:
-            raise ConfigError(
-                f"{path}: `[deploy.{name}]` connects by aws-ssm, but neither `[aws-ssm.{name}]` "
-                f"nor `[aws-ssm]` sets {', '.join(f'`{k}`' for k in missing)}"
-            )
+            keys = ", ".join(f"`{k}`" for k in missing)
+            if name in cfg.deploy.envs:
+                problem = f"`[deploy.{name}]` connects by aws-ssm, but neither `[aws-ssm.{name}]`"
+            else:
+                problem = f"`[aws-ssm.{name}]` is a connection-only environment, but neither it"
+            raise ConfigError(f"{path}: {problem} nor `[aws-ssm]` sets {keys}")
         settings.envs[name] = AwsSsmEnv(
             name=name,
             role=str(merged["role"]),
@@ -1015,19 +1019,6 @@ def _warn_tailnet_envs_without_deploy(cfg: Config, path: str) -> None:
             known = ", ".join(sorted(cfg.deploy.envs))
             print(
                 f"{path}: warning: `[tailnet.{name}]` names no deploy environment (known: {known})",
-                file=sys.stderr,
-            )
-
-
-def _warn_aws_ssm_envs_without_deploy(cfg: Config, path: str) -> None:
-    """Warn when an `[aws-ssm.<env>]` names no `[deploy.<env>]`, as for `[tailnet.<env>]`."""
-    if not cfg.deploy.envs:
-        return
-    for name in sorted(cfg.aws_ssm.tables):
-        if name not in cfg.deploy.envs:
-            known = ", ".join(sorted(cfg.deploy.envs))
-            print(
-                f"{path}: warning: `[aws-ssm.{name}]` names no deploy environment (known: {known})",
                 file=sys.stderr,
             )
 
@@ -1296,5 +1287,4 @@ def read_config(path: str) -> Config:
     _warn_tags_without_input(cfg, path)
     _warn_tags_without_output(cfg, path)
     _warn_tailnet_envs_without_deploy(cfg, path)
-    _warn_aws_ssm_envs_without_deploy(cfg, path)
     return cfg

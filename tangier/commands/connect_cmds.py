@@ -1,8 +1,7 @@
 """`tangier connect ...` — how this machine reaches an environment's cluster.
 
-`show` tells the deploy action which method `[deploy.<env>] connect` names.
-`open` opens an `aws-ssm` environment's tunnel, for that action and for a
-person at a laptop breaking glass.
+`show` tells the deploy action which method an environment uses. `open` opens an `aws-ssm` environment's
+tunnel, for that action and for a person at a laptop breaking glass.
 """
 
 from __future__ import annotations
@@ -12,8 +11,8 @@ import os
 import sys
 import tempfile
 
-from tangier.config import Config
-from tangier.connect import ConnectError, github_outputs, open_tunnel, resolve
+from tangier.config import AwsSsmEnv, Config
+from tangier.connect import ConnectError, connect_method, github_outputs, open_tunnel
 from tangier.runner import Runner, Subprocess
 
 
@@ -35,11 +34,15 @@ def _workdir(env: str) -> str:
     return os.path.join(os.path.expanduser("~"), ".kube", "tangier", env)
 
 
+def _aws_ssm(config: Config, env: str, verb: str) -> AwsSsmEnv:
+    connect = connect_method(config, env)
+    if connect != "aws-ssm":
+        raise ConnectError(f"`{env}` connects by {connect}, not aws-ssm — there is no tunnel to {verb}")
+    return config.aws_ssm.envs[env]
+
+
 def cmd_open(config: Config, args: argparse.Namespace) -> int:
-    deploy_env = resolve(config, args.env)
-    if deploy_env.connect != "aws-ssm":
-        raise ConnectError(f"`{args.env}` connects by {deploy_env.connect}, not aws-ssm — there is no tunnel to open")
-    settings = config.aws_ssm.envs[args.env]
+    settings = _aws_ssm(config, args.env, "open")
     workdir = args.dir or _workdir(args.env)
     kubeconfig, pid = open_tunnel(_runner(args), settings, workdir, profile=os.environ.get("AWS_PROFILE"))
     print(f"tangier connect: the tunnel runs as process group {pid}; stop it with `kill -- -{pid}`", file=sys.stderr)
@@ -52,14 +55,14 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     cnsub = cn.add_subparsers(dest="cmd", required=True)
 
     sp = cnsub.add_parser("show", help="print the environment's connection method as $GITHUB_OUTPUT lines")
-    _ = sp.add_argument("env", help="environment name from [deploy.<env>]")
+    _ = sp.add_argument("env", help="environment name from [deploy.<env>] or [aws-ssm.<env>]")
     sp.set_defaults(func=cmd_show)
 
     op = cnsub.add_parser(
         "open",
         help="open an aws-ssm environment's tunnel, then print the path of a kubeconfig that uses it",
     )
-    _ = op.add_argument("env", help="environment name from [deploy.<env>]")
+    _ = op.add_argument("env", help="environment name from [deploy.<env>] or [aws-ssm.<env>]")
     _ = op.add_argument(
         "--dir",
         help="where to write the kubeconfig and session log (default: a new dir under $RUNNER_TEMP, "

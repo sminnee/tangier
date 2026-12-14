@@ -235,8 +235,8 @@ A `[tailnet.<env>]` that names no `[deploy.<env>]` warns, when any deploy enviro
 
 ## `[aws-ssm]`
 
-For an environment whose `connect` is `aws-ssm`: an SSM port-forward to a cluster node, and a
-kubeconfig whose user runs `aws eks get-token`.
+For an environment whose `connect` is `aws-ssm`, or a connection-only environment: an SSM
+port-forward to a cluster node, and a kubeconfig whose user runs `aws eks get-token`.
 
 ```toml
 [aws-ssm]
@@ -261,8 +261,9 @@ Every key may sit on `[aws-ssm]`, as a default, or on `[aws-ssm.<env>]`, which o
 | `local_port` | `6443` | The port the tunnel listens on at `127.0.0.1`. |
 | `remote_port` | `6443` | The API server's port on the node. |
 
-An `aws-ssm` environment missing a required key fails the load, naming each one. An
-`[aws-ssm.<env>]` that names no `[deploy.<env>]` warns, when any deploy environment exists.
+An `[aws-ssm.<env>]` that names no `[deploy.<env>]` is a connection-only environment:
+`tangier connect` opens it, and `tangier deploy` never sees it. An `aws-ssm` environment
+or a connection-only one missing a required key fails the load, naming each one.
 
 ## `[gate]`
 

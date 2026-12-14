@@ -41,6 +41,10 @@ cluster_name = "astro"
 [aws-ssm.uat]
 role = "{ROLE}"
 local_port = 7443
+
+[aws-ssm.cluster]
+role = "arn:aws:iam::1:role/ci/deploy-cluster"
+local_port = 7443
 """
 
 PROBE = ("bash", "-c", ': </dev/tcp/127.0.0.1/"$1"', "probe", "7443")
@@ -135,6 +139,14 @@ class TestShow(ConnectCase):
         self.assertEqual(code, 0)
         self.assertEqual(out.splitlines(), ["connect=aws-ssm", f"aws-role={ROLE}", "aws-region=ap-southeast-6"])
 
+    def test_a_connection_only_environment_prints_its_aws_ssm_keys(self) -> None:
+        code, out, _ = self.run_cli("show", "cluster")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out.splitlines(),
+            ["connect=aws-ssm", "aws-role=arn:aws:iam::1:role/ci/deploy-cluster", "aws-region=ap-southeast-6"],
+        )
+
     def test_another_method_prints_only_the_method(self) -> None:
         _, out, _ = self.run_cli("show", "legacy")
         self.assertEqual(out.splitlines(), ["connect=tailnet"])
@@ -142,7 +154,7 @@ class TestShow(ConnectCase):
     def test_an_unknown_environment_lists_the_known_ones(self) -> None:
         code, _, err = self.run_cli("show", "staging")
         self.assertEqual(code, 2)
-        self.assertIn("known: legacy, uat", err)
+        self.assertIn("known: legacy, uat; connection-only: cluster", err)
 
 
 class TestOpen(ConnectCase):
@@ -192,6 +204,14 @@ class TestOpen(ConnectCase):
         os.environ["AWS_PROFILE"] = "astro-admin"
         _ = self.open(healthy())
         self.assertEqual(self.written(), kubeconfig(profile="astro-admin"))
+
+    def test_a_connection_only_environment_opens(self) -> None:
+        runner = healthy()
+        code, out, _ = self.run_cli("open", "cluster", "--dir", self.dir, runner=runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), os.path.join(self.dir, "kubeconfig"))
+        self.assertEqual(len(runner.spawned), 1)
+        self.assertIn('"arn:aws:iam::1:role/ci/deploy-cluster"', self.written())
 
     def test_no_online_node_names_the_node_tag(self) -> None:
         runner = healthy({("aws", "ssm", "describe-instance-information"): Result(0, stdout="[]")})
