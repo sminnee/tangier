@@ -612,8 +612,9 @@ class TestConnect(unittest.TestCase):
     ENVS = '[deploy.uat]\nnamespace = "u"\noverlay = "o"\n\n[deploy.prod]\nnamespace = "p"\noverlay = "o"\n'
     AWS = (
         '[aws-ssm]\nregion = "ap-southeast-6"\nnode_tag = "k3s-*"\nca_parameter = "/k3s/ca"\ncluster_name = "c"\n'
+        'profile = "astro-admin"\n'
         '[aws-ssm.uat]\nrole = "arn:aws:iam::1:role/ci/deploy-uat"\n'
-        '[aws-ssm.prod]\nrole = "arn:aws:iam::1:role/ci/deploy-prod"\nlocal_port = 7443\n'
+        '[aws-ssm.prod]\nrole = "arn:aws:iam::1:role/ci/deploy-prod"\nlocal_port = 7443\nprofile = "astro-prod"\n'
     )
 
     def test_an_environment_connects_by_tailnet_by_default(self) -> None:
@@ -655,9 +656,11 @@ class TestConnect(unittest.TestCase):
                 cluster_name="c",
                 local_port=7443,
                 remote_port=6443,
+                profile="astro-prod",
             ),
         )
         self.assertEqual(cfg.aws_ssm.envs["uat"].local_port, 6443)
+        self.assertEqual(cfg.aws_ssm.envs["uat"].profile, "astro-admin")
 
     def test_an_aws_ssm_environment_without_its_keys_names_each_missing_one(self) -> None:
         assert_config_error(
@@ -701,6 +704,7 @@ class TestConnect(unittest.TestCase):
                 node_tag="k3s-*",
                 ca_parameter="/k3s/ca",
                 cluster_name="c",
+                profile="astro-admin",
             ),
         )
 

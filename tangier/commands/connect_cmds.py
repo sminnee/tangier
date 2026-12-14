@@ -1,6 +1,7 @@
 """`tangier connect ...` — how this machine reaches an environment's cluster.
 
-`show` tells the deploy action which method an environment uses. `open` opens an `aws-ssm` environment's
+`show` tells the deploy action, and Maelstrom, which method an environment
+uses and which AWS profile applies. `open` opens an `aws-ssm` environment's
 tunnel, for that action and for a person at a laptop breaking glass.
 """
 
@@ -12,7 +13,7 @@ import sys
 import tempfile
 
 from tangier.config import AwsSsmEnv, Config
-from tangier.connect import ConnectError, connect_method, github_outputs, open_tunnel
+from tangier.connect import ConnectError, applied_profile, connect_method, github_outputs, open_tunnel
 from tangier.runner import Runner, Subprocess
 
 
@@ -44,7 +45,7 @@ def _aws_ssm(config: Config, env: str, verb: str) -> AwsSsmEnv:
 def cmd_open(config: Config, args: argparse.Namespace) -> int:
     settings = _aws_ssm(config, args.env, "open")
     workdir = args.dir or _workdir(args.env)
-    kubeconfig, pid = open_tunnel(_runner(args), settings, workdir, profile=os.environ.get("AWS_PROFILE"))
+    kubeconfig, pid = open_tunnel(_runner(args), settings, workdir, profile=applied_profile(settings, os.environ))
     print(f"tangier connect: the tunnel runs as process group {pid}; stop it with `kill -- -{pid}`", file=sys.stderr)
     print(kubeconfig)
     return 0

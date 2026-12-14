@@ -46,6 +46,8 @@ local_port = 7443
 role = "arn:aws:iam::1:role/ci/deploy-cluster"
 local_port = 7443
 """
+# The same, with a shared profile.
+PROFILE_CONFIG = CONFIG.replace('cluster_name = "astro"\n', 'cluster_name = "astro"\nprofile = "astro-sso"\n')
 
 PROBE = ("bash", "-c", ': </dev/tcp/127.0.0.1/"$1"', "probe", "7443")
 
@@ -118,6 +120,10 @@ class ConnectCase(unittest.TestCase):
         environ.start()
         self.addCleanup(environ.stop)
         _ = os.environ.pop("AWS_PROFILE", None)
+        _ = os.environ.pop("AWS_ACCESS_KEY_ID", None)
+
+    def use_profile_config(self) -> None:
+        self.config = write_config(self, PROFILE_CONFIG)
 
     def run_cli(self, *argv: str, runner: RecordingRunner | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -137,6 +143,31 @@ class TestShow(ConnectCase):
     def test_aws_ssm_prints_the_method_role_and_region(self) -> None:
         code, out, _ = self.run_cli("show", "uat")
         self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(), ["connect=aws-ssm", f"aws-role={ROLE}", "aws-region=ap-southeast-6"])
+
+    def test_a_config_profile_prints_aws_profile(self) -> None:
+        self.use_profile_config()
+        code, out, _ = self.run_cli("show", "uat")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out.splitlines(),
+            ["connect=aws-ssm", f"aws-role={ROLE}", "aws-region=ap-southeast-6", "aws-profile=astro-sso"],
+        )
+
+    def test_aws_profile_wins_over_the_config_profile(self) -> None:
+        self.use_profile_config()
+        os.environ["AWS_PROFILE"] = "mine"
+        code, out, _ = self.run_cli("show", "uat")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out.splitlines(), ["connect=aws-ssm", f"aws-role={ROLE}", "aws-region=ap-southeast-6", "aws-profile=mine"]
+        )
+
+    def test_access_keys_in_the_environment_print_no_profile(self) -> None:
+        # CI: the OIDC step's keys must not be overridden by a shared profile.
+        self.use_profile_config()
+        os.environ["AWS_ACCESS_KEY_ID"] = "AKIA..."
+        _, out, _ = self.run_cli("show", "uat")
         self.assertEqual(out.splitlines(), ["connect=aws-ssm", f"aws-role={ROLE}", "aws-region=ap-southeast-6"])
 
     def test_a_connection_only_environment_prints_its_aws_ssm_keys(self) -> None:
@@ -204,6 +235,35 @@ class TestOpen(ConnectCase):
         os.environ["AWS_PROFILE"] = "astro-admin"
         _ = self.open(healthy())
         self.assertEqual(self.written(), kubeconfig(profile="astro-admin"))
+
+    def test_the_config_profile_is_pinned_and_passed_to_each_aws_call(self) -> None:
+        self.use_profile_config()
+        runner = healthy()
+        code, _, _ = self.open(runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.written(), kubeconfig(profile="astro-sso"))
+        aws = [*runner.commands(binary="aws"), *(" ".join(c) for c in runner.spawned)]
+        self.assertTrue(aws)
+        for call in aws:
+            self.assertTrue(call.endswith("--profile astro-sso"), call)
+
+    def test_failing_credentials_under_a_profile_need_a_login(self) -> None:
+        self.use_profile_config()
+        runner = healthy({("aws", "sts", "get-caller-identity"): Result(255, stderr="Token has expired")})
+        code, out, err = self.open(runner)
+        self.assertEqual(code, 3)
+        self.assertEqual(out, "")
+        self.assertIn("aws sso login --profile astro-sso", err)
+        self.assertIn("Token has expired", err)
+        self.assertEqual(err.splitlines()[-1], "tangier connect: needs-login profile=astro-sso")
+        self.assertEqual(runner.spawned, [])
+
+    def test_failing_credentials_with_no_profile_exit_2(self) -> None:
+        runner = healthy({("aws", "sts", "get-caller-identity"): Result(255, stderr="Unable to locate credentials")})
+        code, _, err = self.open(runner)
+        self.assertEqual(code, 2)
+        self.assertIn("`[aws-ssm] profile`", err)
+        self.assertNotIn("needs-login", err)
 
     def test_a_connection_only_environment_opens(self) -> None:
         runner = healthy()

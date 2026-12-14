@@ -157,6 +157,7 @@ region       = "ap-southeast-6"
 node_tag     = "askastro-k3s-*"            # the Name tag of the cluster's nodes
 ca_parameter = "/askastro/k3s/server-ca"  # SSM parameter holding the API server's CA
 cluster_name = "askastro"                 # aws-iam-authenticator's cluster ID
+profile      = "askastro-admin"           # the SSO profile a laptop uses; CI's keys skip it
 # local_port = 6443, remote_port = 6443   # the defaults
 
 [aws-ssm.uat]
@@ -188,6 +189,12 @@ and can assume the role, then open the same tunnel CI uses:
 export KUBECONFIG=$(tangier connect open uat)
 kubectl auth whoami
 ```
+
+`open` uses `AWS_PROFILE` when it is set. Otherwise it uses `[aws-ssm] profile`, unless
+`AWS_ACCESS_KEY_ID` is set, as in CI. When the credentials check fails under a profile, as when
+its SSO login has expired, `open` exits 3,
+says to run `aws sso login --profile <name>`, and ends with the line
+`tangier connect: needs-login profile=<name>`, so a tool can log in and try once more.
 
 It needs the AWS CLI v2 and the Session Manager plugin. The tunnel outlives the command; it prints the
 process group to stop. The rest is in the [CLI reference](../../skills/tangier/reference/cli.md#connect).

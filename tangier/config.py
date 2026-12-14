@@ -229,6 +229,7 @@ CONNECT_METHODS: tuple[Connect, ...] = ("tailnet", "aws-ssm", "none")
 # Keys an `aws-ssm` environment must end up with, then the optional port keys.
 _AWS_SSM_REQUIRED = ("role", "region", "node_tag", "ca_parameter", "cluster_name")
 _AWS_SSM_PORTS = ("local_port", "remote_port")
+_AWS_SSM_OPTIONAL = ("profile",)
 
 
 @dataclass
@@ -243,6 +244,8 @@ class AwsSsmEnv:
     cluster_name: str
     local_port: int = 6443
     remote_port: int = 6443
+    # The AWS CLI profile for `connect`; `applied_profile` decides when it applies.
+    profile: str | None = None
 
 
 @dataclass
@@ -842,7 +845,7 @@ def _parse_tailnet(path: str, body: dict[str, Any]) -> TailnetSettings:
 
 def _parse_aws_ssm(path: str, body: dict[str, Any]) -> AwsSsmSettings:
     """Parse `[aws-ssm]` — shared scalars plus one table per environment, split by type as `[tailnet]` is."""
-    allowed = set(_AWS_SSM_REQUIRED) | set(_AWS_SSM_PORTS)
+    allowed = set(_AWS_SSM_REQUIRED) | set(_AWS_SSM_PORTS) | set(_AWS_SSM_OPTIONAL)
 
     def values(section: str, table: dict[str, Any]) -> dict[str, str | int]:
         out: dict[str, str | int] = {}
@@ -885,6 +888,7 @@ def _resolve_aws_ssm_envs(cfg: Config, path: str) -> None:
             else:
                 problem = f"`[aws-ssm.{name}]` is a connection-only environment, but neither it"
             raise ConfigError(f"{path}: {problem} nor `[aws-ssm]` sets {keys}")
+        profile = merged.get("profile")
         settings.envs[name] = AwsSsmEnv(
             name=name,
             role=str(merged["role"]),
@@ -894,6 +898,7 @@ def _resolve_aws_ssm_envs(cfg: Config, path: str) -> None:
             cluster_name=str(merged["cluster_name"]),
             local_port=int(merged.get("local_port", 6443)),
             remote_port=int(merged.get("remote_port", 6443)),
+            profile=str(profile) if profile else None,
         )
 
 
