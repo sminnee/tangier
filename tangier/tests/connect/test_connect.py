@@ -1,4 +1,4 @@
-"""`tangier connect show` and `tangier connect open`, through the CLI with a fake runner.
+"""`tangier connect show`, `open` and `close`, through the CLI with a fake runner.
 
 The fake answers every `aws` call and the port probe, so each failure path runs
 without AWS. Errors are asserted on the fragment a person acts on.
@@ -50,6 +50,10 @@ local_port = 7443
 PROFILE_CONFIG = CONFIG.replace('cluster_name = "astro"\n', 'cluster_name = "astro"\nprofile = "astro-sso"\n')
 
 PROBE = ("bash", "-c", ': </dev/tcp/127.0.0.1/"$1"', "probe", "7443")
+SESSION_ARGS = (
+    "aws ssm start-session --target i-b --document-name AWS-StartPortForwardingSession "
+    "--parameters portNumber=6443,localPortNumber=7443 --region ap-southeast-6\n"
+)
 
 
 def healthy(
@@ -121,6 +125,7 @@ class ConnectCase(unittest.TestCase):
         self.addCleanup(environ.stop)
         _ = os.environ.pop("AWS_PROFILE", None)
         _ = os.environ.pop("AWS_ACCESS_KEY_ID", None)
+        _ = os.environ.pop("RUNNER_TEMP", None)
 
     def use_profile_config(self) -> None:
         self.config = write_config(self, PROFILE_CONFIG)
@@ -137,6 +142,21 @@ class ConnectCase(unittest.TestCase):
     def written(self) -> str:
         with open(os.path.join(self.dir, "kubeconfig")) as fh:
             return fh.read()
+
+    def record(self, pid: int = 999, kubeconfig: str | None = "an earlier kubeconfig") -> None:
+        """A tunnel an earlier `open` recorded in the directory."""
+        with open(os.path.join(self.dir, "session.pid"), "w") as fh:
+            _ = fh.write(f"{pid}\n")
+        if kubeconfig is not None:
+            with open(os.path.join(self.dir, "kubeconfig"), "w") as fh:
+                _ = fh.write(kubeconfig)
+
+    def recorded(self) -> str | None:
+        try:
+            with open(os.path.join(self.dir, "session.pid")) as fh:
+                return fh.read().strip()
+        except FileNotFoundError:
+            return None
 
 
 class TestShow(ConnectCase):
@@ -265,6 +285,85 @@ class TestOpen(ConnectCase):
         self.assertIn("`[aws-ssm] profile`", err)
         self.assertNotIn("needs-login", err)
 
+    def test_the_session_is_recorded_privately(self) -> None:
+        _ = self.open(healthy())
+        self.assertEqual(self.recorded(), "4242")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, "session.pid")).st_mode), 0o600)
+
+    def test_a_live_recorded_tunnel_is_reused(self) -> None:
+        self.record()
+        runner = healthy({("ps", "-o", "args=", "-p", "999"): Result(0, stdout=SESSION_ARGS), PROBE: Result(0)})
+        code, out, _ = self.open(runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), os.path.join(self.dir, "kubeconfig"))
+        self.assertEqual(self.written(), "an earlier kubeconfig")
+        self.assertEqual(runner.spawned, [])
+        self.assertNotIn(["kill", "--", "-999"], runner.calls)
+
+    def test_reuse_still_checks_the_login_first(self) -> None:
+        self.use_profile_config()
+        self.record()
+        runner = healthy(
+            {
+                ("aws", "sts", "get-caller-identity"): Result(255, stderr="Token has expired"),
+                ("ps", "-o", "args=", "-p", "999"): Result(0, stdout=SESSION_ARGS),
+                PROBE: Result(0),
+            }
+        )
+        code, _, _ = self.open(runner)
+        self.assertEqual(code, 3)
+        # The tunnel survives, so the retry after the login reuses it.
+        self.assertEqual(runner.spawned, [])
+        self.assertNotIn(["kill", "--", "-999"], runner.calls)
+        self.assertEqual(self.recorded(), "999")
+
+    def test_a_live_tunnel_whose_kubeconfig_is_gone_is_stopped_and_replaced(self) -> None:
+        self.record(kubeconfig=None)
+        # Open for the reuse check, closed once the old tunnel stops, then open for the new one.
+        runner = healthy(
+            {
+                ("ps", "-o", "args=", "-p", "999"): Result(0, stdout=SESSION_ARGS),
+                PROBE: [Result(0), Result(1), Result(1), Result(0)],
+            }
+        )
+        code, _, _ = self.open(runner)
+        self.assertEqual(code, 0)
+        self.assertIn(["kill", "--", "-999"], runner.calls)
+        self.assertEqual(len(runner.spawned), 1)
+        self.assertEqual(self.written(), kubeconfig())
+
+    def test_in_ci_each_open_gets_a_new_directory_under_runner_temp(self) -> None:
+        runner_temp = tempfile.mkdtemp(dir=self.dir)
+        os.environ["RUNNER_TEMP"] = runner_temp
+        code, out, err = self.run_cli("open", "uat", runner=healthy())
+        self.assertEqual(code, 0)
+        self.assertTrue(out.strip().startswith(runner_temp + os.sep), out)
+        self.assertIn("`kill -- -4242`", err)
+
+    def test_a_record_of_an_unrelated_process_is_replaced_and_left_alone(self) -> None:
+        self.record()
+        runner = healthy({("ps", "-o", "args=", "-p", "999"): Result(0, stdout="python3 -m http.server\n")})
+        code, _, _ = self.open(runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(runner.spawned), 1)
+        self.assertNotIn(["kill", "--", "-999"], runner.calls)
+        self.assertEqual(self.recorded(), "4242")
+        self.assertEqual(self.written(), kubeconfig())
+
+    def test_a_live_tunnel_whose_port_does_not_answer_is_stopped_and_replaced(self) -> None:
+        self.record()
+        runner = healthy({("ps", "-o", "args=", "-p", "999"): Result(0, stdout=SESSION_ARGS)})
+        code, _, _ = self.open(runner)
+        self.assertEqual(code, 0)
+        self.assertIn(["kill", "--", "-999"], runner.calls)
+        self.assertEqual(len(runner.spawned), 1)
+        self.assertEqual(self.recorded(), "4242")
+
+    def test_a_failed_open_drops_the_record(self) -> None:
+        runner = healthy({PROBE: Result(1)})
+        _ = self.open(runner)
+        self.assertIsNone(self.recorded())
+
     def test_a_connection_only_environment_opens(self) -> None:
         runner = healthy()
         code, out, _ = self.run_cli("open", "cluster", "--dir", self.dir, runner=runner)
@@ -339,6 +438,70 @@ class TestOpen(ConnectCase):
         self.assertEqual(code, 2)
         self.assertIn("connects by tailnet", err)
         self.assertEqual(runner.calls, [])
+
+
+class TestClose(ConnectCase):
+    def close(self, runner: RecordingRunner) -> tuple[int, str, str]:
+        return self.run_cli("close", "uat", "--dir", self.dir, runner=runner)
+
+    def test_stops_a_live_session_group_and_drops_the_record(self) -> None:
+        self.record()
+        runner = RecordingRunner({("ps", "-o", "args=", "-p", "999"): Result(0, stdout=SESSION_ARGS)})
+        code, _, err = self.close(runner)
+        self.assertEqual(code, 0)
+        self.assertIn(["kill", "--", "-999"], runner.calls)
+        self.assertIn("stopped the tunnel", err)
+        self.assertIsNone(self.recorded())
+
+    def test_with_no_record_it_says_so_and_exits_0(self) -> None:
+        runner = RecordingRunner()
+        code, _, err = self.close(runner)
+        self.assertEqual(code, 0)
+        self.assertIn("no tunnel was open", err)
+        self.assertEqual(runner.calls, [])
+
+    def test_a_dead_session_signals_nothing(self) -> None:
+        self.record()
+        runner = RecordingRunner({("kill", "-0"): Result(1)})
+        code, _, err = self.close(runner)
+        self.assertEqual(code, 0)
+        self.assertIn("no tunnel was open", err)
+        self.assertEqual(runner.calls, [["kill", "-0", "999"]])
+        self.assertIsNone(self.recorded())
+
+    def test_another_environments_tunnel_is_left_alone(self) -> None:
+        self.record()
+        other = SESSION_ARGS.replace("localPortNumber=7443", "localPortNumber=6443")
+        runner = RecordingRunner({("ps", "-o", "args=", "-p", "999"): Result(0, stdout=other)})
+        code, _, err = self.close(runner)
+        self.assertEqual(code, 0)
+        self.assertNotIn(["kill", "--", "-999"], runner.calls)
+        self.assertIn("no tunnel was open", err)
+
+    def test_a_bad_record_signals_nothing(self) -> None:
+        for content in ("0", "garbage"):
+            with self.subTest(content=content):
+                with open(os.path.join(self.dir, "session.pid"), "w") as fh:
+                    _ = fh.write(content)
+                runner = RecordingRunner()
+                code, _, _ = self.close(runner)
+                self.assertEqual(code, 0)
+                self.assertEqual(runner.calls, [])
+                self.assertIsNone(self.recorded())
+
+    def test_an_unrelated_process_is_left_alone(self) -> None:
+        self.record()
+        runner = RecordingRunner({("ps", "-o", "args=", "-p", "999"): Result(0, stdout="vim notes.md\n")})
+        code, _, err = self.close(runner)
+        self.assertEqual(code, 0)
+        self.assertNotIn(["kill", "--", "-999"], runner.calls)
+        self.assertIn("no tunnel was open", err)
+        self.assertIsNone(self.recorded())
+
+    def test_an_environment_of_another_method_names_it(self) -> None:
+        code, _, err = self.run_cli("close", "legacy")
+        self.assertEqual(code, 2)
+        self.assertIn("connects by tailnet", err)
 
 
 if __name__ == "__main__":

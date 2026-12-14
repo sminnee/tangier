@@ -190,16 +190,18 @@ fatal `[deploy] after` hook that fails also exits non-zero.
 | --- | --- |
 | `connect show <env>` | Print `connect=<method>` as `$GITHUB_OUTPUT` lines, and for `aws-ssm` also `aws-role=`, `aws-region=` and, when a profile applies in the caller's environment at that moment, `aws-profile=`. `<env>` is a `[deploy.<env>]` or a connection-only `[aws-ssm.<env>]`. An unknown environment exits 2 and lists both kinds. |
 | `connect open <env> [--dir DIR]` | Open an `aws-ssm` environment's tunnel and print its kubeconfig's path. See below. |
+| `connect close <env> [--dir DIR]` | Stop the session `open` recorded in `DIR` (default `~/.kube/tangier/<env>`) and drop the record. It signals only a process that still runs `ssm start-session` to the environment's `local_port`. Exits 0 whether or not a tunnel ran; another method exits 2. |
 
 `connect open`, for an `aws-ssm` environment:
 
 - Picks a running node named `node_tag` that SSM reports online, and starts the port-forward in the background.
-- Writes a mode-600 kubeconfig, and prints its path once the local port answers.
+- Writes a mode-600 kubeconfig, records the session in `DIR/session.pid`, and prints the kubeconfig's path once the local port answers.
 - The token command carries `--role-arn` unless the caller already is the role.
 - Every `aws` call runs under the profile that applies: `AWS_PROFILE`, else none when `AWS_ACCESS_KEY_ID` is set, else `[aws-ssm] profile`. The kubeconfig pins it.
+- When a live session recorded in `DIR` still answers, it prints the same path and starts no second one. The credentials and token checks run first. A reused tunnel keeps its kubeconfig and the profile pinned in it.
 - When the credentials check fails under a profile, it exits 3. The last stderr line is `tangier connect: needs-login profile=<name>`.
 - Any other failure names its cause, leaves no session running, and exits 2. So does another method, or a usage error.
-- `DIR` defaults to a new directory under `$RUNNER_TEMP`, else `~/.kube/tangier/<env>`, which each run overwrites.
+- `DIR` defaults to a new directory under `$RUNNER_TEMP`, which is never reused, else `~/.kube/tangier/<env>`.
 
 ## `gate`
 
