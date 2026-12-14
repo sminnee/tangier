@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import sys
+from collections.abc import Mapping
 
 from tangier.config import AwsSsmEnv, Config, Connect
 from tangier.runner import Runner
@@ -23,6 +24,18 @@ OPEN_POLLS = 60
 
 class ConnectError(RuntimeError):
     """The connection could not be made. Exits 2."""
+
+
+class NeedsLogin(ConnectError):
+    """The credentials check failed under `profile`. Exits 3, so the caller can log in and retry once.
+
+    A network failure lands here too: tangier does not parse the AWS CLI's
+    wording, so a caller must not loop on it.
+    """
+
+    def __init__(self, message: str, profile: str) -> None:
+        super().__init__(message)
+        self.profile = profile
 
 
 def connect_method(cfg: Config, env: str) -> Connect:
@@ -39,13 +52,29 @@ def connect_method(cfg: Config, env: str) -> Connect:
     raise ConnectError(f"no `[deploy.{env}]` or `[aws-ssm.{env}]` in config (known: {known})")
 
 
-def github_outputs(cfg: Config, env: str) -> list[str]:
-    """The `$GITHUB_OUTPUT` lines the deploy action branches on."""
+def applied_profile(settings: AwsSsmEnv, environ: Mapping[str, str]) -> str | None:
+    """The AWS CLI profile `connect` uses: `AWS_PROFILE`, else none under access keys, else the config's.
+
+    In CI the OIDC step puts access keys in the environment, and a shared
+    `[aws-ssm] profile` must not override them.
+    """
+    if environ.get("AWS_PROFILE"):
+        return environ["AWS_PROFILE"]
+    if environ.get("AWS_ACCESS_KEY_ID"):
+        return None
+    return settings.profile
+
+
+def github_outputs(cfg: Config, env: str, environ: Mapping[str, str] = os.environ) -> list[str]:
+    """The `$GITHUB_OUTPUT` lines the deploy action, and Maelstrom, branch on."""
     connect = connect_method(cfg, env)
     lines = [f"connect={connect}"]
     if connect == "aws-ssm":
         settings = cfg.aws_ssm.envs[env]
         lines += [f"aws-role={settings.role}", f"aws-region={settings.region}"]
+        profile = applied_profile(settings, environ)
+        if profile:
+            lines.append(f"aws-profile={profile}")
     return lines
 
 
@@ -53,8 +82,12 @@ def _log(message: str) -> None:
     print(f"tangier connect: {message}", file=sys.stderr)
 
 
-def _aws(settings: AwsSsmEnv, *args: str) -> list[str]:
-    return ["aws", *args, "--region", settings.region]
+def _aws(settings: AwsSsmEnv, profile: str | None, *args: str) -> list[str]:
+    return ["aws", *args, "--region", settings.region, *_profile_args(profile)]
+
+
+def _profile_args(profile: str | None) -> list[str]:
+    return ["--profile", profile] if profile else []
 
 
 def port_answers(runner: Runner, port: int) -> bool:
@@ -129,11 +162,12 @@ def kubeconfig_yaml(settings: AwsSsmEnv, ca_data: str, token: list[str], profile
     return "\n".join(lines)
 
 
-def _online_node(runner: Runner, settings: AwsSsmEnv) -> str:
+def _online_node(runner: Runner, settings: AwsSsmEnv, profile: str | None) -> str:
     """The first running instance named `node_tag` that SSM reports Online."""
     found = runner.run(
         _aws(
             settings,
+            profile,
             "ec2",
             "describe-instances",
             "--filters",
@@ -152,6 +186,7 @@ def _online_node(runner: Runner, settings: AwsSsmEnv) -> str:
         online = runner.run(
             _aws(
                 settings,
+                profile,
                 "ssm",
                 "describe-instance-information",
                 "--filters",
@@ -194,6 +229,9 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     Returns the kubeconfig's path and the session's process group. The session
     leads its own process group, so it outlives this call: in CI the runner reaps
     it at job end. Every failure raises before the session starts, or stops it.
+
+    Each `aws` call runs under `profile`, and the kubeconfig pins it. When the
+    credentials check fails under a profile, this raises `NeedsLogin`.
     """
     for program in ("aws", "session-manager-plugin"):
         if runner.which(program) is None:
@@ -201,10 +239,19 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
                 f"{program} not found on PATH — the tunnel needs the AWS CLI v2 and its Session Manager plugin"
             )
 
-    caller = runner.run(["aws", "sts", "get-caller-identity", "--query", "Arn", "--output", "text"])
+    caller = runner.run(
+        ["aws", "sts", "get-caller-identity", "--query", "Arn", "--output", "text", *_profile_args(profile)]
+    )
     if not caller.ok:
+        if profile:
+            raise NeedsLogin(
+                f"the AWS credentials for profile `{profile}` do not work — run `aws sso login --profile {profile}`:\n"
+                f"{caller.stderr.strip()}",
+                profile,
+            )
         raise ConnectError(
-            f"the AWS credentials do not work (for a profile, run `aws sso login`):\n{caller.stderr.strip()}"
+            "the AWS credentials do not work — to use an SSO profile, set `[aws-ssm] profile` or `AWS_PROFILE`:\n"
+            f"{caller.stderr.strip()}"
         )
     caller_arn = caller.stdout.strip()
     token = token_argv(settings, caller_arn)
@@ -212,11 +259,12 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
 
     # kubectl reports only the exec command's exit code, so check it once here,
     # where its stderr can be shown. The token itself goes nowhere.
-    checked = runner.run(token)
+    # The kubeconfig pins the profile in its exec `env`, so the stored argv has no `--profile`.
+    checked = runner.run([*token, *_profile_args(profile)])
     if not checked.ok:
         raise ConnectError(f"the token command failed:\n{checked.stderr.strip()}")
 
-    target = _online_node(runner, settings)
+    target = _online_node(runner, settings, profile)
 
     if port_answers(runner, settings.local_port):
         raise ConnectError(
@@ -227,6 +275,7 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     ca = runner.run(
         _aws(
             settings,
+            profile,
             "ssm",
             "get-parameter",
             "--name",
@@ -252,6 +301,7 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     pid = runner.spawn(
         _aws(
             settings,
+            profile,
             "ssm",
             "start-session",
             "--target",

@@ -260,6 +260,7 @@ Every key may sit on `[aws-ssm]`, as a default, or on `[aws-ssm.<env>]`, which o
 | `cluster_name` | required | The cluster ID aws-iam-authenticator checks the token against. |
 | `local_port` | `6443` | The port the tunnel listens on at `127.0.0.1`. |
 | `remote_port` | `6443` | The API server's port on the node. |
+| `profile` | none | The AWS CLI profile `connect` uses when `AWS_PROFILE` is unset. It is skipped when `AWS_ACCESS_KEY_ID` is set, as in CI. |
 
 An `[aws-ssm.<env>]` that names no `[deploy.<env>]` is a connection-only environment:
 `tangier connect` opens it, and `tangier deploy` never sees it. An `aws-ssm` environment

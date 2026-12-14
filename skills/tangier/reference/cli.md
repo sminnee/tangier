@@ -188,8 +188,18 @@ fatal `[deploy] after` hook that fails also exits non-zero.
 
 | Command | Behaviour |
 | --- | --- |
-| `connect show <env>` | Print `connect=<method>` as `$GITHUB_OUTPUT` lines, and for `aws-ssm` also `aws-role=` and `aws-region=`. `<env>` is a `[deploy.<env>]` or a connection-only `[aws-ssm.<env>]`. An unknown environment exits 2 and lists both kinds. |
-| `connect open <env> [--dir DIR]` | For an `aws-ssm` environment: pick a running node named `node_tag` that SSM reports online, start the port-forward in the background, write a mode-600 kubeconfig, and print its path once the local port answers. The token command carries `--role-arn` unless the caller already is the role, and runs under `AWS_PROFILE` when that is set. A failure names its cause, leaves no session running, and exits 2; so does another method. `DIR` defaults to a new directory under `$RUNNER_TEMP`, else `~/.kube/tangier/<env>`, which each run overwrites. |
+| `connect show <env>` | Print `connect=<method>` as `$GITHUB_OUTPUT` lines, and for `aws-ssm` also `aws-role=`, `aws-region=` and, when a profile applies in the caller's environment at that moment, `aws-profile=`. `<env>` is a `[deploy.<env>]` or a connection-only `[aws-ssm.<env>]`. An unknown environment exits 2 and lists both kinds. |
+| `connect open <env> [--dir DIR]` | Open an `aws-ssm` environment's tunnel and print its kubeconfig's path. See below. |
+
+`connect open`, for an `aws-ssm` environment:
+
+- Picks a running node named `node_tag` that SSM reports online, and starts the port-forward in the background.
+- Writes a mode-600 kubeconfig, and prints its path once the local port answers.
+- The token command carries `--role-arn` unless the caller already is the role.
+- Every `aws` call runs under the profile that applies: `AWS_PROFILE`, else none when `AWS_ACCESS_KEY_ID` is set, else `[aws-ssm] profile`. The kubeconfig pins it.
+- When the credentials check fails under a profile, it exits 3. The last stderr line is `tangier connect: needs-login profile=<name>`.
+- Any other failure names its cause, leaves no session running, and exits 2. So does another method, or a usage error.
+- `DIR` defaults to a new directory under `$RUNNER_TEMP`, else `~/.kube/tangier/<env>`, which each run overwrites.
 
 ## `gate`
 

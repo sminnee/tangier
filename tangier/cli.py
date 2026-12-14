@@ -10,7 +10,7 @@ import tangier
 from tangier.commands import changemap_cmds, connect_cmds, deploy_cmds, gate_cmds, image_cmds, tailnet_cmds
 from tangier.commands.args import add_diff_args, add_full
 from tangier.config import Config, ConfigError, read_config
-from tangier.connect import ConnectError
+from tangier.connect import ConnectError, NeedsLogin
 from tangier.deploy import DeployError
 from tangier.gate import GateError
 from tangier.git import GitError
@@ -64,6 +64,11 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return 2
+    except NeedsLogin as e:
+        # Maelstrom reads the last line, not the readable error above it.
+        print(f"error: {e}", file=sys.stderr)
+        print(f"tangier connect: needs-login profile={e.profile}", file=sys.stderr)
+        return 3
     except (ImageError, DeployError, TailnetError, ConnectError, GateError, GitError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
