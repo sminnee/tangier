@@ -90,8 +90,11 @@ The reuse is what makes a "build everything" step cheap: only the images whose c
 any work. A pull request's e2e job can run `image build <every bucket> --pull` and build only the
 images the change touched, reading the cache that `main`'s builds wrote.
 
-If the registry check fails for any reason other than "not found", such as an auth or network
-error, the command stops with regctl's message instead of rebuilding.
+For a `--push`, "published" means the tag exists, whatever platforms it holds. Re-pushing a tag
+fails on a registry with immutable tags, and on any other registry it replaces the image, so a
+tag an amd64 runner pushed is reused on an arm64 runner. A `--pull` checks that the tag holds
+`linux/amd64`. If the registry check fails for any reason other than "not found", such as an auth
+or network error, the command stops with regctl's message instead of rebuilding.
 
 A `--pull` build never writes the cache. Buildx keys a cached `RUN` layer by its command text, not
 by what the command fetched, so a branch build could poison the cache that `main`'s builds reuse.

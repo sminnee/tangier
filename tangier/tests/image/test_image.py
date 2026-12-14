@@ -427,11 +427,11 @@ class TestStdoutContract(unittest.TestCase):
 
 
 class TestPrintIsADryRun(unittest.TestCase):
-    def test_print_does_not_need_regctl(self) -> None:
+    def test_print_needs_neither_regctl_nor_docker(self) -> None:
         # --print is the dry run, so it must work on the machine least likely to
-        # have a registry client.
+        # have a registry client or a Docker daemon.
         runner = RecordingRunner()
-        runner.missing.add("regctl")
+        runner.missing.update({"regctl", "docker"})
         args = _args(runner, push=True, print=True)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -439,6 +439,47 @@ class TestPrintIsADryRun(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("docker buildx build", buf.getvalue())
         self.assertEqual(runner.calls, [])
+
+
+SKIPPED = [f"{REF}:abc1234567 already published; skipping build", "skipped svc", "tag=abc1234567", "built=false"]
+
+
+class TestPushReusesAnyPlatform(unittest.TestCase):
+    """A `--push` reuses a tag that exists, whatever platform it holds, and never re-pushes it."""
+
+    def _build(self, runner) -> int:
+        self.out = io.StringIO()
+        with contextlib.redirect_stdout(self.out):
+            return image_cmds.cmd_build(_cfg(), _args(runner, push=True))
+
+    def test_push_skips_a_tag_published_for_another_platform(self) -> None:
+        # An arm64 runner's tag holds no amd64 image, and a tag published before a
+        # move to arm64 holds no arm64 one. Either way a re-push would fail on an
+        # immutable-tag registry, so neither is probed by platform.
+        runner = RecordingRunner({_tag_probe(REF): Result(0, _index(AMD))})
+        self.assertEqual(self._build(runner), 0)
+        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_tag_probe(REF))])
+        self.assertEqual(runner.commands(binary="docker"), [])
+        self.assertEqual(self.out.getvalue().splitlines(), SKIPPED)
+
+    def test_push_needs_no_docker_daemon_when_every_tag_is_published(self) -> None:
+        runner = RecordingRunner({("regctl",): Result(0)})
+        runner.missing.add("docker")
+        self.assertEqual(self._build(runner), 0)
+        self.assertEqual(self.out.getvalue().splitlines(), SKIPPED)
+
+    def test_pull_checks_amd64(self) -> None:
+        runner = RecordingRunner({("regctl",): Result(0)})
+        with contextlib.redirect_stdout(io.StringIO()):
+            _ = image_cmds.cmd_build(_cfg(), _args(runner, pull=True))
+        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_probe(REF))])
+
+    def test_a_registry_error_stops_before_any_build(self) -> None:
+        runner = RecordingRunner({("regctl",): UNAUTHORIZED})
+        with self.assertRaises(ImageError) as ctx:
+            _ = self._build(runner)
+        self.assertIn("unauthorized", str(ctx.exception))
+        self.assertEqual(runner.commands(binary="docker"), [])
 
 
 class TestIsNotFound(unittest.TestCase):
@@ -470,6 +511,11 @@ MIRROR_2 = "mirror2.example/ns/svc"
 
 def _probe(ref: str) -> tuple[str, ...]:
     return ("regctl", "manifest", "get", "--platform", "linux/amd64", f"{ref}:abc1234567")
+
+
+def _tag_probe(ref: str) -> tuple[str, ...]:
+    """A `--push` probe: is the tag there, for any platform."""
+    return ("regctl", "manifest", "get", "--format", "raw-body", f"{ref}:abc1234567")
 
 
 def _copy(src: str, dst: str) -> list[str]:
@@ -529,28 +575,30 @@ class TestMirrors(unittest.TestCase):
         self.assertIn("built=false", self.out.getvalue())
 
     def test_a_mirror_missing_the_tag_is_copied_from_the_primary(self) -> None:
-        runner = RecordingRunner({_probe(PRIMARY): Result(0), _probe(MIRROR): NOT_FOUND})
+        runner = RecordingRunner({_tag_probe(PRIMARY): Result(0), _tag_probe(MIRROR): NOT_FOUND})
         self.assertEqual(self._build(runner), 0)
         self.assertEqual(runner.commands(binary="docker"), [])
         self.assertEqual(self._copies(runner), [_copy(PRIMARY, MIRROR)])
         self.assertIn("built=false", self.out.getvalue())
 
     def test_a_primary_missing_the_tag_is_copied_from_the_mirror(self) -> None:
-        runner = RecordingRunner({_probe(PRIMARY): NOT_FOUND, _probe(MIRROR): Result(0)})
+        runner = RecordingRunner({_tag_probe(PRIMARY): NOT_FOUND, _tag_probe(MIRROR): Result(0)})
         self.assertEqual(self._build(runner), 0)
         self.assertEqual(self._copies(runner), [_copy(MIRROR, PRIMARY)])
 
     def test_every_destination_missing_the_tag_gets_a_copy_from_the_first_that_has_it(self) -> None:
-        runner = RecordingRunner({_probe(PRIMARY): NOT_FOUND, _probe(MIRROR): Result(0), _probe(MIRROR_2): NOT_FOUND})
+        runner = RecordingRunner(
+            {_tag_probe(PRIMARY): NOT_FOUND, _tag_probe(MIRROR): Result(0), _tag_probe(MIRROR_2): NOT_FOUND}
+        )
         self.assertEqual(self._build(runner, mirrors=("mirror.example/ns", "mirror2.example/ns")), 0)
         self.assertEqual(self._copies(runner), [_copy(MIRROR, PRIMARY), _copy(MIRROR, MIRROR_2)])
 
     def test_a_failed_copy_stops_and_exits_non_zero(self) -> None:
         runner = RecordingRunner(
             {
-                _probe(PRIMARY): Result(0),
-                _probe(MIRROR): NOT_FOUND,
-                _probe(MIRROR_2): NOT_FOUND,
+                _tag_probe(PRIMARY): Result(0),
+                _tag_probe(MIRROR): NOT_FOUND,
+                _tag_probe(MIRROR_2): NOT_FOUND,
                 ("regctl", "image", "copy"): Result(5),
             }
         )
@@ -570,7 +618,7 @@ class TestMirrors(unittest.TestCase):
     def test_no_mirrors_probes_and_tags_the_primary_only(self) -> None:
         runner = RecordingRunner({("regctl",): NOT_FOUND})
         _ = self._build(runner, no_mirrors=True)
-        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_probe(PRIMARY))])
+        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_tag_probe(PRIMARY))])
         [docker] = runner.commands(binary="docker")
         self.assertNotIn(MIRROR, docker)
 
@@ -775,7 +823,7 @@ class TestBuildCommand(unittest.TestCase):
 
     def test_push_copies_one_bucket_and_builds_another(self) -> None:
         def probe(ref: str) -> tuple[str, ...]:
-            return ("regctl", "manifest", "get", "--platform", "linux/amd64", ref)
+            return ("regctl", "manifest", "get", "--format", "raw-body", ref)
 
         runner = RecordingRunner(
             {
