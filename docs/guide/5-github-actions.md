@@ -132,8 +132,8 @@ steps. An older CLI rejects `mirrors`, so bump a pinned `tangier-version` first:
 
 | Stage | `[registry]` |
 | --- | --- |
-| 1. Old registry | `url = "registry.sminn.ee/tangerine"` |
-| 2. Both | `url = "registry.sminn.ee/tangerine"`, `mirrors = ["123456789012.dkr.ecr.ap-southeast-6.amazonaws.com/myapp"]` |
+| 1. Old registry | `url = "registry.example.com/myapp"` |
+| 2. Both | `url = "registry.example.com/myapp"`, `mirrors = ["123456789012.dkr.ecr.ap-southeast-6.amazonaws.com/myapp"]` |
 | 3. New registry | `url = "123456789012.dkr.ecr.ap-southeast-6.amazonaws.com/myapp"` |
 
 The workflow does not change. Pass the password and the role from the start. The build

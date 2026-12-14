@@ -16,8 +16,8 @@
 # Writes `ecr-hosts` and `ecr-region` to $GITHUB_OUTPUT. ECR's login waits for
 # the role, which only a `uses:` step can assume.
 #
-# `docker login` takes only the host: `${URL%%/*}` gives `registry.sminn.ee`
-# from `registry.sminn.ee/tangerine`, and keeps a `:port`. The credentials are
+# `docker login` takes only the host: `${URL%%/*}` gives `registry.example.com`
+# from `registry.example.com/myapp`, and keeps a `:port`. The credentials are
 # checked here so a bad combination fails with a clear message, not later as a
 # vague 401 from the registry.
 set -euo pipefail

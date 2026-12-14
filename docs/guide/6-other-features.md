@@ -140,15 +140,16 @@ Each deploy environment names how CI reaches its cluster, in `connect`:
 `[deploy.<env>] connect` wins, then `[deploy] connect`, then `tailnet`. An `aws-ssm` environment
 takes its settings from `[aws-ssm.<env>]` over the shared `[aws-ssm]` defaults, and the load fails
 when one of `role`, `region`, `node_tag`, `ca_parameter` or `cluster_name` is missing. A repo whose
-UAT and prod run on AWS, and whose older prod still runs on Linode, writes:
+UAT and prod run on AWS, and whose older prod still runs on a cluster reached over the tailnet,
+writes:
 
 ```toml
 [deploy]
 connect = "aws-ssm"
 
-[deploy.prod-linode]
+[deploy.prod-legacy]
 namespace = "astronort-prod"
-overlay   = "infra/k8s/overlays/prod-linode"
+overlay   = "infra/k8s/overlays/prod-legacy"
 connect   = "tailnet"
 
 [aws-ssm]
@@ -164,7 +165,7 @@ role = "arn:aws:iam::606311892834:role/ci/askastro-deploy-uat"
 [aws-ssm.prod]
 role = "arn:aws:iam::606311892834:role/ci/askastro-deploy-prod"
 
-[tailnet.prod-linode]
+[tailnet.prod-legacy]
 tag = "tag:astronort-prod-deploy"
 ```
 

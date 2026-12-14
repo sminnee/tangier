@@ -15,7 +15,7 @@ from tangier.tests.support import make_config
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
-REGISTRY = "registry.sminn.ee/tangerine"
+REGISTRY = "registry.example.com/myapp"
 
 # The six buckets, with the dockerfile paths that today live scattered across
 # six workflow jobs as `code-path` + `dockerfile` inputs.
