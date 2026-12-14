@@ -84,7 +84,7 @@ Content-addressed image tags and builds. A tag is the bucket's hash.
 | Command | Flags | Behaviour | Exit |
 | --- | --- | --- | --- |
 | `image tag <bucket>` | `--head` | Print the bucket's tag. | 0, or 2 for an unknown bucket |
-| `image exists <bucket>` | `--tag`, `--head` | Print `exists` or `missing`. Needs `regctl`. | 0 exists, 1 missing, 2 no `regctl` |
+| `image exists <bucket>` | `--tag`, `--head` | Print `exists` or `missing` for `linux/amd64`. Needs `regctl`. | 0 exists, 1 missing, 2 no `regctl` or a registry error |
 | `image build <bucket>...` | see below | Push or pull each bucket's image, building those that are not published. | 0, or the first failed step's exit code |
 | `image merge <bucket>...` | `--platforms`, `--no-mirrors`, `--tag`, `--head` | Join each bucket's `image build --leg` pushes into one multi-platform image and publish it. See below. | 0, or the first failed step's exit code |
 | `image registries` | `--no-mirrors` | Print `[registry] url`, then each `[registry] mirrors` entry, one per line. `--no-mirrors` prints `url` only. The build action reads it to choose its logins. | 0 |
@@ -117,7 +117,8 @@ With `--push`, `image build` probes every destination for the tag first:
 - None has it: build once and push every tag to every destination. The cache is on `url` only.
 
 With `--pull`, it probes `url` only: a published tag is pulled, otherwise built. Mirrors are
-ignored. Both need `regctl`.
+ignored. Both need `regctl`. A probe that fails for any reason but "not found", such as an auth or
+network error, exits 2 before any build.
 
 A bucket with uncommitted changes under its paths is never reused. `--pull` builds it, and its line
 ends `(uncommitted changes: <files>)`. `--push` exits 2 and names the files.

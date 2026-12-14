@@ -329,6 +329,19 @@ def exists_argv(ref: str, tag: str, platform: str = "linux/amd64") -> list[str]:
     return ["regctl", "manifest", "get", "--platform", platform, f"{ref}:{tag}"]
 
 
+def is_not_found(stderr: str) -> bool:
+    """Whether a failed `regctl manifest get` says the tag or platform is absent.
+
+    regctl exits 1 for every failure, so its message is the only signal. A
+    missing tag reads `not found [http 404] ... manifest unknown`, a tag
+    lacking the platform `platform not found: <p>`. Only those forms match, not
+    a bare "not found", which other failures can contain. Anything else, such
+    as `unauthorized` or a DNS failure, is an error, never a reason to rebuild.
+    """
+    text = stderr.lower()
+    return any(form in text for form in ("[http 404]", "manifest unknown", "platform not found"))
+
+
 def manifest_argv(ref: str, tag: str) -> list[str]:
     """The `regctl` fetch of a tag's top-level manifest, as JSON, to read its platforms.
 

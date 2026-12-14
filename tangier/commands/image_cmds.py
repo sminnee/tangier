@@ -21,6 +21,7 @@ from tangier.image import (
     has_platform,
     image_ref,
     index_platforms,
+    is_not_found,
     leg_tag,
     manifest_argv,
     merge_argv,
@@ -45,15 +46,23 @@ def cmd_tag(config: Config, args: argparse.Namespace) -> int:
 
 
 def published(runner: Runner, ref: str, tag: str, platform: str = "linux/amd64") -> bool:
-    """Whether `<ref>:<tag>` is already in its registry.
+    """Whether `<ref>:<tag>` is already in its registry, for `platform`.
 
-    A missing `regctl` raises rather than reporting "missing". The old script
-    printed `missing` when regctl was absent, which caused a rebuild-and-push of
-    an already-published tag — a fail-open that costs a full build and moves
-    `:latest` for no reason.
+    Only a "not found" answer means unpublished. A missing `regctl`, or a check
+    that fails for any other reason (auth, network), raises: reporting "missing"
+    would rebuild and re-push a published tag.
     """
     _need_regctl(runner)
-    return runner.run(exists_argv(ref, tag, platform)).ok
+    result = runner.run(exists_argv(ref, tag, platform))
+    if result.ok:
+        return True
+    _raise_unless_not_found(result.stderr, f"whether {ref}:{tag} is published for {platform}")
+    return False
+
+
+def _raise_unless_not_found(stderr: str, what: str) -> None:
+    if not is_not_found(stderr):
+        raise ImageError(f"cannot check {what}: {stderr.strip() or 'regctl failed with no message'}")
 
 
 def _need_regctl(runner: Runner) -> None:
@@ -70,6 +79,7 @@ def platforms_at(runner: Runner, ref: str, tag: str) -> list[str] | None:
     _need_regctl(runner)
     result = runner.run(manifest_argv(ref, tag))
     if not result.ok:
+        _raise_unless_not_found(result.stderr, f"which platforms {ref}:{tag} holds")
         return None
     found = index_platforms(result.stdout)
     if found is not None:
@@ -111,6 +121,9 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
     A bucket whose tag is already published is reused unless `--force`: `--push`
     skips it, or copies it to a destination that lacks it, and `--pull` runs
     `docker pull`. Every other bucket is built, up to `--jobs` at a time.
+
+    A registry check that fails for any reason but "not found" stops the
+    command before any build.
 
     `--leg` pushes one platform's leg of a multi-platform image, for
     `image merge` to join: the daemon's own platform, to the primary only, as

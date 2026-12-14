@@ -23,6 +23,7 @@ from tangier.image import (
     copy_argv,
     has_platform,
     index_platforms,
+    is_not_found,
     parse_image_tag,
     plan_build,
     render_compose,
@@ -32,6 +33,16 @@ from tangier.runner import Result
 from tangier.tests.support import RecordingRunner, make_config, make_git_repo, write_config
 
 REF = "registry.example/ns/svc"
+
+# regctl's real stderr for a missing tag and for a private repo with no login, ref shortened.
+NOT_FOUND = Result(
+    1,
+    "",
+    "failed to get manifest r/svc:t: request failed: not found [http 404]: "
+    '{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}',
+)
+UNAUTHORIZED = Result(1, "", "failed to get manifest r/svc:t: unauthorized")
+
 
 # The real one, for `TestUncommittedFiles`: `setUpModule` patches it away.
 _uncommitted_files = git.uncommitted_files
@@ -235,12 +246,20 @@ class TestExistsAndSkip(unittest.TestCase):
         self.assertEqual(buf.getvalue().strip(), "exists")
 
     def test_missing_prints_missing_and_exits_1(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = image_cmds.cmd_exists(_cfg(), _args(runner))
         self.assertEqual(rc, 1)
         self.assertEqual(buf.getvalue().strip(), "missing")
+
+    def test_a_registry_error_is_an_error_not_a_missing_report(self) -> None:
+        # Reporting `missing` here makes CI rebuild and re-push a published tag.
+        runner = RecordingRunner({("regctl",): UNAUTHORIZED})
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(ImageError) as ctx:
+            _ = image_cmds.cmd_exists(_cfg(), _args(runner))
+        self.assertIn("unauthorized", str(ctx.exception))
+        self.assertEqual(out.getvalue(), "")
 
     def test_missing_regctl_is_an_error_not_a_missing_report(self) -> None:
         # The old script printed `missing` when regctl was absent, causing a
@@ -269,7 +288,7 @@ class TestExistsAndSkip(unittest.TestCase):
         self.assertEqual(runner.commands(binary="docker"), [])
 
     def test_build_runs_when_missing(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         with contextlib.redirect_stdout(io.StringIO()):
             rc = image_cmds.cmd_build(_cfg(), _args(runner, push=True))
         self.assertEqual(rc, 0)
@@ -304,7 +323,7 @@ class TestBuildOutputs(unittest.TestCase):
         return buf.getvalue()
 
     def test_successful_build_emits_the_tag_and_built_true(self) -> None:
-        out = self._run(RecordingRunner({("regctl",): Result(1)}))
+        out = self._run(RecordingRunner({("regctl",): NOT_FOUND}))
         self.assertEqual(self._rc, 0)
         self.assertIn("tag=abc1234567", out)
         self.assertIn("built=true", out)
@@ -318,7 +337,7 @@ class TestBuildOutputs(unittest.TestCase):
         self.assertIn("built=false", out)
 
     def test_failed_build_emits_built_false_and_keeps_the_returncode(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1), ("docker",): Result(7)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND, ("docker",): Result(7)})
         out = self._run(runner)
         self.assertEqual(self._rc, 7)
         self.assertIn("built=false", out)
@@ -334,7 +353,7 @@ class TestBuildOutputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "out.txt")
             with unittest.mock.patch.dict(os.environ, {"GITHUB_OUTPUT": path}):
-                _ = self._run(RecordingRunner({("regctl",): Result(1)}))
+                _ = self._run(RecordingRunner({("regctl",): NOT_FOUND}))
             with open(path) as fh:
                 self.assertEqual(fh.read().splitlines(), ["tag=abc1234567", "built=true"])
 
@@ -422,6 +441,28 @@ class TestPrintIsADryRun(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
 
+class TestIsNotFound(unittest.TestCase):
+    """regctl's messages, as a real registry produced them."""
+
+    def test_a_missing_tag_or_platform_is_not_found(self) -> None:
+        self.assertTrue(is_not_found(NOT_FOUND.stderr))
+        self.assertTrue(is_not_found("platform not found: linux/mips64"))
+
+    def test_auth_and_network_failures_are_not(self) -> None:
+        self.assertFalse(is_not_found(UNAUTHORIZED.stderr))
+        self.assertFalse(
+            is_not_found(
+                'failed to get manifest nonexistent.invalid/foo:bar: Get "https://nonexistent.invalid/v2/foo/manifests/bar": '
+                "dial tcp: lookup nonexistent.invalid on 192.168.50.1:53: no such host"
+            )
+        )
+        self.assertFalse(is_not_found(""))
+
+    def test_an_unrelated_not_found_is_not(self) -> None:
+        # Say, a credential helper missing from PATH, before an auth failure.
+        self.assertFalse(is_not_found('exec: "docker-credential-ecr-login": executable file not found in $PATH'))
+
+
 PRIMARY = "registry.example/ns/svc"
 MIRROR = "mirror.example/ns/svc"
 MIRROR_2 = "mirror2.example/ns/svc"
@@ -488,19 +529,19 @@ class TestMirrors(unittest.TestCase):
         self.assertIn("built=false", self.out.getvalue())
 
     def test_a_mirror_missing_the_tag_is_copied_from_the_primary(self) -> None:
-        runner = RecordingRunner({_probe(PRIMARY): Result(0), _probe(MIRROR): Result(1)})
+        runner = RecordingRunner({_probe(PRIMARY): Result(0), _probe(MIRROR): NOT_FOUND})
         self.assertEqual(self._build(runner), 0)
         self.assertEqual(runner.commands(binary="docker"), [])
         self.assertEqual(self._copies(runner), [_copy(PRIMARY, MIRROR)])
         self.assertIn("built=false", self.out.getvalue())
 
     def test_a_primary_missing_the_tag_is_copied_from_the_mirror(self) -> None:
-        runner = RecordingRunner({_probe(PRIMARY): Result(1), _probe(MIRROR): Result(0)})
+        runner = RecordingRunner({_probe(PRIMARY): NOT_FOUND, _probe(MIRROR): Result(0)})
         self.assertEqual(self._build(runner), 0)
         self.assertEqual(self._copies(runner), [_copy(MIRROR, PRIMARY)])
 
     def test_every_destination_missing_the_tag_gets_a_copy_from_the_first_that_has_it(self) -> None:
-        runner = RecordingRunner({_probe(PRIMARY): Result(1), _probe(MIRROR): Result(0), _probe(MIRROR_2): Result(1)})
+        runner = RecordingRunner({_probe(PRIMARY): NOT_FOUND, _probe(MIRROR): Result(0), _probe(MIRROR_2): NOT_FOUND})
         self.assertEqual(self._build(runner, mirrors=("mirror.example/ns", "mirror2.example/ns")), 0)
         self.assertEqual(self._copies(runner), [_copy(MIRROR, PRIMARY), _copy(MIRROR, MIRROR_2)])
 
@@ -508,8 +549,8 @@ class TestMirrors(unittest.TestCase):
         runner = RecordingRunner(
             {
                 _probe(PRIMARY): Result(0),
-                _probe(MIRROR): Result(1),
-                _probe(MIRROR_2): Result(1),
+                _probe(MIRROR): NOT_FOUND,
+                _probe(MIRROR_2): NOT_FOUND,
                 ("regctl", "image", "copy"): Result(5),
             }
         )
@@ -518,7 +559,7 @@ class TestMirrors(unittest.TestCase):
         self.assertIn("built=false", self.out.getvalue())
 
     def test_none_published_builds_once_with_every_tag(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         self.assertEqual(self._build(runner), 0)
         [docker] = runner.commands(binary="docker")
         self.assertIn(f"{PRIMARY}:abc1234567", docker)
@@ -527,14 +568,14 @@ class TestMirrors(unittest.TestCase):
         self.assertIn("built=true", self.out.getvalue())
 
     def test_no_mirrors_probes_and_tags_the_primary_only(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         _ = self._build(runner, no_mirrors=True)
         self.assertEqual(runner.commands(binary="regctl"), [" ".join(_probe(PRIMARY))])
         [docker] = runner.commands(binary="docker")
         self.assertNotIn(MIRROR, docker)
 
     def test_pull_ignores_mirrors(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         _ = self._build(runner, push=False, pull=True)
         self.assertEqual(runner.commands(binary="regctl"), [" ".join(_probe(PRIMARY))])
         [docker] = runner.commands(binary="docker")
@@ -700,7 +741,7 @@ class TestBuildCommand(unittest.TestCase):
             return image_cmds.cmd_build(cfg or _multi_cfg(), args)
 
     def test_pull_pulls_the_published_and_builds_the_rest(self) -> None:
-        runner = RecordingRunner({_probe_of("api"): Result(0), _probe_of("web"): Result(1)})
+        runner = RecordingRunner({_probe_of("api"): Result(0), _probe_of("web"): NOT_FOUND})
         self.assertEqual(self._build(runner, ["api", "web"], pull=True), 0)
         self.assertEqual(
             runner.commands(binary="docker"),
@@ -733,14 +774,15 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
     def test_push_copies_one_bucket_and_builds_another(self) -> None:
+        def probe(ref: str) -> tuple[str, ...]:
+            return ("regctl", "manifest", "get", "--platform", "linux/amd64", ref)
+
         runner = RecordingRunner(
             {
-                _probe_of("api"): Result(0),
-                ("regctl", "manifest", "get", "--platform", "linux/amd64", "mirror.example/ns/api:sha-api"): Result(1),
-                ("regctl", "manifest", "get", "--platform", "linux/amd64", "registry.example/ns/web:sha-web"): Result(
-                    1
-                ),
-                ("regctl", "manifest", "get", "--platform", "linux/amd64", "mirror.example/ns/web:sha-web"): Result(1),
+                probe("registry.example/ns/api:sha-api"): Result(0),
+                probe("mirror.example/ns/api:sha-api"): NOT_FOUND,
+                probe("registry.example/ns/web:sha-web"): NOT_FOUND,
+                probe("mirror.example/ns/web:sha-web"): NOT_FOUND,
             }
         )
         self.assertEqual(self._build(runner, ["api", "web"], cfg=_multi_cfg(("mirror.example/ns",)), push=True), 0)
@@ -754,7 +796,7 @@ class TestBuildCommand(unittest.TestCase):
 
     def test_a_failed_build_does_not_stop_the_other(self) -> None:
         api_build = tuple(_local_build("api").split())
-        runner = RecordingRunner({("regctl",): Result(1), api_build: Result(3)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND, api_build: Result(3)})
         self.assertEqual(self._build(runner, ["api", "web"], pull=True, jobs=2), 3)
         self.assertEqual(len(runner.commands(binary="docker")), 2)
         self.assertEqual(self.out.getvalue().splitlines(), ["build failed api", "built web"])
@@ -766,7 +808,7 @@ class TestBuildCommand(unittest.TestCase):
         runner = RecordingRunner(
             {
                 _probe_of("api"): Result(0),
-                _probe_of("web"): Result(1),
+                _probe_of("web"): NOT_FOUND,
                 ("docker", "pull"): Result(4),
                 tuple(_local_build("web").split()): Result(3),
             }
@@ -775,19 +817,19 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual(self.out.getvalue().splitlines(), ["pull failed api", "build failed web"])
 
     def test_missing_docker_errors_before_any_pull_or_build(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         runner.missing.add("docker")
         with self.assertRaises(ImageError):
             _ = self._build(runner, ["api"], pull=True)
         self.assertEqual(runner.commands(binary="docker"), [])
 
     def test_several_buckets_emit_no_outputs(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         _ = self._build(runner, ["api", "web"], push=True)
         self.assertNotIn("tag=", self.out.getvalue())
 
     def test_one_bucket_still_emits_tag_and_built(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(1)})
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
         _ = self._build(runner, ["api"], pull=True)
         self.assertEqual(self.out.getvalue().splitlines(), ["built api", "tag=sha-api", "built=true"])
 
@@ -879,7 +921,7 @@ def _registry(
     `extra` adds or overrides responses.
     """
     responses: dict[tuple[str, ...], object] = {
-        ("regctl", "manifest", "get"): Result(1),
+        ("regctl", "manifest", "get"): NOT_FOUND,
         ("docker", "version"): Result(0, f"{ARM}\n"),
     }
     for ref, body in (final or {}).items():
@@ -916,6 +958,12 @@ class TestPlatforms(unittest.TestCase):
 
     def test_a_missing_tag_has_no_platforms(self) -> None:
         self.assertIsNone(image_cmds.platforms_at(_registry(), PRIMARY, TAG))
+
+    def test_a_registry_error_is_not_a_missing_tag(self) -> None:
+        runner = _registry(extra={("regctl", "manifest", "get"): UNAUTHORIZED})
+        with self.assertRaises(ImageError) as ctx:
+            _ = image_cmds.platforms_at(runner, PRIMARY, TAG)
+        self.assertIn("unauthorized", str(ctx.exception))
 
     def test_the_mirror_copy_keeps_every_platform(self) -> None:
         # No `--platform`: regctl copies the whole index.
