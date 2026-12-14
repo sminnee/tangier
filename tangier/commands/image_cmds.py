@@ -45,18 +45,20 @@ def cmd_tag(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def published(runner: Runner, ref: str, tag: str, platform: str = "linux/amd64") -> bool:
-    """Whether `<ref>:<tag>` is already in its registry, for `platform`.
+def published(runner: Runner, ref: str, tag: str, platform: str | None = "linux/amd64") -> bool:
+    """Whether `<ref>:<tag>` is already in its registry, for `platform` or, when None, for any.
 
     Only a "not found" answer means unpublished. A missing `regctl`, or a check
     that fails for any other reason (auth, network), raises: reporting "missing"
     would rebuild and re-push a published tag.
     """
     _need_regctl(runner)
-    result = runner.run(exists_argv(ref, tag, platform))
+    result = runner.run(exists_argv(ref, tag, platform) if platform else manifest_argv(ref, tag))
     if result.ok:
         return True
-    _raise_unless_not_found(result.stderr, f"whether {ref}:{tag} is published for {platform}")
+    _raise_unless_not_found(
+        result.stderr, f"whether {ref}:{tag} is published" + (f" for {platform}" if platform else "")
+    )
     return False
 
 
@@ -122,8 +124,11 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
     skips it, or copies it to a destination that lacks it, and `--pull` runs
     `docker pull`. Every other bucket is built, up to `--jobs` at a time.
 
-    A registry check that fails for any reason but "not found" stops the
-    command before any build.
+    A `--push` counts a tag as published when it exists, whatever platforms it
+    holds: re-pushing a tag fails on a registry with immutable tags, and on
+    another it replaces the image. `--pull` checks `linux/amd64`. A registry
+    check that fails for any reason but "not found" stops the command before
+    any build.
 
     `--leg` pushes one platform's leg of a multi-platform image, for
     `image merge` to join: the daemon's own platform, to the primary only, as
@@ -188,7 +193,7 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
                 return False
             return True
         refs = destination_refs(config, bucket, mirrors=with_mirrors)
-        have[bucket] = [r for r in refs if published(runner, r, tag)]
+        have[bucket] = [r for r in refs if published(runner, r, tag, platform=None)]
         return bool(have[bucket])
 
     steps = plan_build(config, names, args.head, force=args.force, dirty=dirty, is_published=is_published, tag=args.tag)

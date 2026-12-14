@@ -94,7 +94,7 @@ Content-addressed image tags and builds. A tag is the bucket's hash.
 
 | Flag | Meaning |
 | --- | --- |
-| `--push` | Push to `[registry] url` and every `[registry] mirrors` entry, read and write the registry cache, and also tag `:latest`. Skip the build when the tag is already published. |
+| `--push` | Push to `[registry] url` and every `[registry] mirrors` entry, read and write the registry cache, and also tag `:latest`. Skip the build when the tag exists, whatever platforms it holds. |
 | `--pull` | Get each image into the local Docker daemon: `docker pull` a published tag, else build with `--load`, reading the registry cache but never writing it. Not buildx's `--pull`. `--load` is an old name for it. |
 | `--no-mirrors` | With `--push`, push to `[registry] url` only. |
 | `--force` | Build even when the tag is already published. |
