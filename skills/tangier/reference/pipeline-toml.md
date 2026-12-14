@@ -263,7 +263,7 @@ Every key may sit on `[aws-ssm]`, as a default, or on `[aws-ssm.<env>]`, which o
 | `profile` | none | The AWS CLI profile `connect` uses when `AWS_PROFILE` is unset. It is skipped when `AWS_ACCESS_KEY_ID` is set, as in CI. |
 
 An `[aws-ssm.<env>]` that names no `[deploy.<env>]` is a connection-only environment:
-`tangier connect` opens it, and `tangier deploy` never sees it. An `aws-ssm` environment
+`tangier connect` opens and closes it, and `tangier deploy` never sees it. An `aws-ssm` environment
 or a connection-only one missing a required key fails the load, naming each one.
 
 ## `[gate]`

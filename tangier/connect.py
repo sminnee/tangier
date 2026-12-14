@@ -1,7 +1,10 @@
 """How CI, or a person at a laptop, reaches an environment's cluster.
 
-Only `aws-ssm` needs code here: `open_tunnel`. The deploy action joins the
-tailnet itself, and `none` uses the caller's kubeconfig.
+Only `aws-ssm` needs code here: `open_tunnel` and `close_tunnel`. The deploy
+action joins the tailnet itself, and `none` uses the caller's kubeconfig.
+
+`open_tunnel` records the session's process group in `session.pid` in its
+directory, so a later `open` there reuses it and `close` stops it.
 
 Every external call goes through the Runner, the port probe included, so each
 failure path is testable without AWS.
@@ -10,6 +13,7 @@ failure path is testable without AWS.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import sys
@@ -223,6 +227,52 @@ def _write_private(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _record_path(workdir: str) -> str:
+    return os.path.join(workdir, "session.pid")
+
+
+def _forget(workdir: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_record_path(workdir))
+
+
+def find_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str) -> int | None:
+    """The process group recorded in `workdir`, if its leader still runs this environment's session.
+
+    A PID can be reused, so a live PID alone is not enough: `close` must
+    never stop an unrelated process, nor another environment's tunnel. The
+    leader must run `ssm start-session` to `settings.local_port`.
+    """
+    try:
+        with open(_record_path(workdir)) as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 0 or not runner.run(["kill", "-0", str(pid)]).ok:
+        return None
+    args = runner.run(["ps", "-o", "args=", "-p", str(pid)])
+    ours = "start-session" in args.stdout and f"localPortNumber={settings.local_port}" in args.stdout
+    return pid if args.ok and ours else None
+
+
+def stop_tunnel(runner: Runner, pid: int) -> None:
+    """Stop the session's whole process group.
+
+    The port-forward runs in session-manager-plugin, a child that ignores a
+    signal to the aws process alone.
+    """
+    _ = runner.run(["kill", "--", f"-{pid}"])
+
+
+def close_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str) -> int | None:
+    """Stop the tunnel recorded in `workdir` and drop the record. Returns the stopped group, if one ran."""
+    pid = find_tunnel(runner, settings, workdir)
+    if pid is not None:
+        stop_tunnel(runner, pid)
+    _forget(workdir)
+    return pid
+
+
 def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: str | None = None) -> tuple[str, int]:
     """Open the SSM port-forward for `settings` and write its kubeconfig in `workdir`.
 
@@ -232,6 +282,10 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
 
     Each `aws` call runs under `profile`, and the kubeconfig pins it. When the
     credentials check fails under a profile, this raises `NeedsLogin`.
+
+    A live tunnel recorded in `workdir` whose port answers is reused: this
+    returns its kubeconfig and group and starts nothing. The credentials and
+    token checks still run first, so an expired login still raises.
     """
     for program in ("aws", "session-manager-plugin"):
         if runner.which(program) is None:
@@ -264,6 +318,16 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     if not checked.ok:
         raise ConnectError(f"the token command failed:\n{checked.stderr.strip()}")
 
+    kubeconfig = os.path.join(workdir, "kubeconfig")
+    recorded = find_tunnel(runner, settings, workdir)
+    if recorded is not None:
+        if port_answers(runner, settings.local_port) and os.path.exists(kubeconfig):
+            _log(f"reusing the tunnel on 127.0.0.1:{settings.local_port}")
+            return kubeconfig, recorded
+        _log(f"the tunnel in process group {recorded} does not answer; replacing it")
+        stop_tunnel(runner, recorded)
+    _forget(workdir)
+
     target = _online_node(runner, settings, profile)
 
     if port_answers(runner, settings.local_port):
@@ -291,7 +355,6 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     ca_data = base64.b64encode(ca.stdout.strip().encode() + b"\n").decode()
 
     os.makedirs(workdir, exist_ok=True)
-    kubeconfig = os.path.join(workdir, "kubeconfig")
     session_log = os.path.join(workdir, "session.log")
     _write_private(kubeconfig, kubeconfig_yaml(settings, ca_data, token, profile))
     # The runner appends to the log; a failure should show this session's output alone.
@@ -314,6 +377,7 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
         log=session_log,
     )
     try:
+        _write_private(_record_path(workdir), f"{pid}\n")
         for _ in range(OPEN_POLLS):
             if port_answers(runner, settings.local_port):
                 _log(f"{target}:{settings.remote_port} on 127.0.0.1:{settings.local_port}")
@@ -324,9 +388,8 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
         raise ConnectError(f"the port-forward did not open. Session log:\n{_read(session_log)}")
     except BaseException:
         # Ctrl-C included: the session is in its own session, so nothing else stops it.
-        # The port-forward runs in session-manager-plugin, a child that ignores a
-        # signal to the aws process alone, so stop the whole group.
-        _ = runner.run(["kill", "--", f"-{pid}"])
+        stop_tunnel(runner, pid)
+        _forget(workdir)
         raise
 
 
