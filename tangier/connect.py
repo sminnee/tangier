@@ -14,7 +14,7 @@ import json
 import os
 import sys
 
-from tangier.config import AwsSsmEnv, Config, DeployEnv
+from tangier.config import AwsSsmEnv, Config, Connect
 from tangier.runner import Runner
 
 # How long the port-forward has to open, in one-second polls.
@@ -25,20 +25,25 @@ class ConnectError(RuntimeError):
     """The connection could not be made. Exits 2."""
 
 
-def resolve(cfg: Config, env: str) -> DeployEnv:
-    """The deploy environment `env`, or an error listing the known ones."""
+def connect_method(cfg: Config, env: str) -> Connect:
+    """How `env` connects: its deploy environment's method, or aws-ssm for a connection-only one."""
     found = cfg.deploy.envs.get(env)
-    if found is None:
-        known = ", ".join(sorted(cfg.deploy.envs)) or "(none configured)"
-        raise ConnectError(f"no `[deploy.{env}]` in config (known: {known})")
-    return found
+    if found is not None:
+        return found.connect
+    if env in cfg.aws_ssm.envs:
+        return "aws-ssm"
+    known = ", ".join(sorted(cfg.deploy.envs)) or "(none configured)"
+    connection_only = sorted(set(cfg.aws_ssm.envs) - set(cfg.deploy.envs))
+    if connection_only:
+        known += f"; connection-only: {', '.join(connection_only)}"
+    raise ConnectError(f"no `[deploy.{env}]` or `[aws-ssm.{env}]` in config (known: {known})")
 
 
 def github_outputs(cfg: Config, env: str) -> list[str]:
     """The `$GITHUB_OUTPUT` lines the deploy action branches on."""
-    deploy_env = resolve(cfg, env)
-    lines = [f"connect={deploy_env.connect}"]
-    if deploy_env.connect == "aws-ssm":
+    connect = connect_method(cfg, env)
+    lines = [f"connect={connect}"]
+    if connect == "aws-ssm":
         settings = cfg.aws_ssm.envs[env]
         lines += [f"aws-role={settings.role}", f"aws-region={settings.region}"]
     return lines

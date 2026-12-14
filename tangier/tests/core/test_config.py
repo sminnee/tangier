@@ -687,9 +687,32 @@ class TestConnect(unittest.TestCase):
     def test_a_port_must_be_an_integer(self) -> None:
         assert_config_error(self, '[aws-ssm]\nlocal_port = "6443"\n', "local_port", "integer")
 
-    def test_an_aws_ssm_table_naming_no_deploy_environment_warns(self) -> None:
-        stderr = parse_toml_stderr(self.ENVS + '[aws-ssm.staging]\nrole = "x"\n')
-        self.assertIn("`[aws-ssm.staging]` names no deploy environment", stderr)
+    def test_an_aws_ssm_table_naming_no_deploy_environment_is_a_connection_only_environment(self) -> None:
+        body = self.ENVS + self.AWS + '[aws-ssm.cluster]\nrole = "arn:aws:iam::1:role/ci/deploy-cluster"\n'
+        self.assertEqual(parse_toml_stderr(body), "")
+        cfg = parse_toml(body)
+        self.assertNotIn("cluster", cfg.deploy.envs)
+        self.assertEqual(
+            cfg.aws_ssm.envs["cluster"],
+            AwsSsmEnv(
+                name="cluster",
+                role="arn:aws:iam::1:role/ci/deploy-cluster",
+                region="ap-southeast-6",
+                node_tag="k3s-*",
+                ca_parameter="/k3s/ca",
+                cluster_name="c",
+            ),
+        )
+
+    def test_an_incomplete_connection_only_environment_names_each_missing_key(self) -> None:
+        assert_config_error(
+            self,
+            self.ENVS + '[aws-ssm]\nregion = "r"\n[aws-ssm.cluster]\nrole = "x"\n',
+            "`[aws-ssm.cluster]` is a connection-only environment",
+            "`node_tag`",
+            "`ca_parameter`",
+            "`cluster_name`",
+        )
 
     def test_an_aws_ssm_table_naming_a_deploy_environment_does_not_warn(self) -> None:
         stderr = parse_toml_stderr('[deploy]\nconnect = "aws-ssm"\n' + self.ENVS + self.AWS)
