@@ -27,7 +27,7 @@ connect = "aws-ssm"
 namespace = "u"
 overlay = "o"
 
-[deploy.linode]
+[deploy.legacy]
 namespace = "l"
 overlay = "o"
 connect = "tailnet"
@@ -136,13 +136,13 @@ class TestShow(ConnectCase):
         self.assertEqual(out.splitlines(), ["connect=aws-ssm", f"aws-role={ROLE}", "aws-region=ap-southeast-6"])
 
     def test_another_method_prints_only_the_method(self) -> None:
-        _, out, _ = self.run_cli("show", "linode")
+        _, out, _ = self.run_cli("show", "legacy")
         self.assertEqual(out.splitlines(), ["connect=tailnet"])
 
     def test_an_unknown_environment_lists_the_known_ones(self) -> None:
         code, _, err = self.run_cli("show", "staging")
         self.assertEqual(code, 2)
-        self.assertIn("known: linode, uat", err)
+        self.assertIn("known: legacy, uat", err)
 
 
 class TestOpen(ConnectCase):
@@ -255,7 +255,7 @@ class TestOpen(ConnectCase):
 
     def test_an_environment_of_another_method_names_it(self) -> None:
         runner = RecordingRunner()
-        code, _, err = self.run_cli("open", "linode", runner=runner)
+        code, _, err = self.run_cli("open", "legacy", runner=runner)
         self.assertEqual(code, 2)
         self.assertIn("connects by tailnet", err)
         self.assertEqual(runner.calls, [])

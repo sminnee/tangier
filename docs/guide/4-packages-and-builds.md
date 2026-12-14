@@ -59,7 +59,7 @@ release identifier.
 
 ```toml
 [registry]
-url = "registry.sminn.ee/tangerine"
+url = "registry.example.com/myapp"
 
 [image.astrochat]
 dockerfile = "frontend/Dockerfile"
@@ -153,7 +153,7 @@ services:
 
 ```sh
 tangier image compose docker-compose.tmpl.yml > docker-compose.yml
-# image: "registry.sminn.ee/tangerine/smartypants:3f9c2a71b0"
+# image: "registry.example.com/myapp/smartypants:3f9c2a71b0"
 ```
 
 An unchanged service resolves to the image already published for its hash. An e2e job can
