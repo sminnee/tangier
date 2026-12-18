@@ -126,8 +126,9 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
 
     A `--push` counts a tag as published when it exists, whatever platforms it
     holds: re-pushing a tag fails on a registry with immutable tags, and on
-    another it replaces the image. `--pull` checks `linux/amd64`. A registry
-    check that fails for any reason but "not found" stops the command before
+    another it replaces the image. `--pull` counts a tag as published when it
+    holds the platform the build would target: the spec's `platform`, else the
+    Docker daemon's. A registry check that fails for any reason but "not found" stops the command before
     any build.
 
     `--leg` pushes one platform's leg of a multi-platform image, for
@@ -178,10 +179,21 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
 
     # Which destinations already hold each bucket's tag, from the `--push` probe.
     have: dict[str, list[str]] = {}
+    # The daemon's platform, read once and only when a `--pull` needs it.
+    native: list[str] = []
+
+    def target_platform(bucket: str) -> str:
+        spec = config.images.get(bucket)
+        if spec and spec.platform:
+            return spec.platform
+        if not native:
+            native.append(_native_platform(runner))
+        return native[0]
 
     def is_published(bucket: str, tag: str) -> bool:
         if not push:
-            return published(runner, image_ref(config, bucket), tag)
+            found = platforms_at(runner, image_ref(config, bucket), tag)
+            return found is not None and has_platform(found, target_platform(bucket))
         if leg:
             ref = image_ref(config, bucket)
             final = platforms_at(runner, ref, tag)

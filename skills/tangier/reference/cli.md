@@ -116,8 +116,9 @@ With `--push`, `image build` probes every destination for the tag first:
   build. `:latest` does not move.
 - None has it: build once and push every tag to every destination. The cache is on `url` only.
 
-With `--pull`, it probes `url` only: a published tag is pulled, otherwise built. Mirrors are
-ignored. Both need `regctl`. A probe that fails for any reason but "not found", such as an auth or
+With `--pull`, it probes `url` only: a tag that holds the target platform is pulled, otherwise
+built. The target is `[image.<bucket>] platform` when set, else the Docker daemon's platform.
+Mirrors are ignored. Both need `regctl`. A probe that fails for any reason but "not found", such as an auth or
 network error, exits 2 before any build.
 
 A bucket with uncommitted changes under its paths is never reused. `--pull` builds it, and its line
