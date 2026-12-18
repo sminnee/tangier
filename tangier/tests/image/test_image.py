@@ -468,11 +468,13 @@ class TestPushReusesAnyPlatform(unittest.TestCase):
         self.assertEqual(self._build(runner), 0)
         self.assertEqual(self.out.getvalue().splitlines(), SKIPPED)
 
-    def test_pull_checks_amd64(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(0)})
+    def test_pull_reads_the_tags_platforms(self) -> None:
+        runner = RecordingRunner(
+            {_tag_probe(REF): Result(0, _index(AMD)), ("docker", "version"): Result(0, f"{AMD}\n")}
+        )
         with contextlib.redirect_stdout(io.StringIO()):
             _ = image_cmds.cmd_build(_cfg(), _args(runner, pull=True))
-        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_probe(REF))])
+        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_tag_probe(REF))])
 
     def test_a_registry_error_stops_before_any_build(self) -> None:
         runner = RecordingRunner({("regctl",): UNAUTHORIZED})
@@ -625,7 +627,7 @@ class TestMirrors(unittest.TestCase):
     def test_pull_ignores_mirrors(self) -> None:
         runner = RecordingRunner({("regctl",): NOT_FOUND})
         _ = self._build(runner, push=False, pull=True)
-        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_probe(PRIMARY))])
+        self.assertEqual(runner.commands(binary="regctl"), [" ".join(_tag_probe(PRIMARY))])
         [docker] = runner.commands(binary="docker")
         self.assertNotIn(MIRROR, docker)
 
@@ -762,8 +764,19 @@ class TestPlanBuild(unittest.TestCase):
         self.assertEqual(self._plan(["api"], tag="t1"), [("api", "t1", "build")])
 
 
-def _probe_of(bucket: str) -> tuple[str, ...]:
-    return ("regctl", "manifest", "get", "--platform", "linux/amd64", f"registry.example/ns/{bucket}:sha-{bucket}")
+def _fetch_of(bucket: str) -> tuple[str, ...]:
+    """The `--pull` probe of one of `_multi_cfg`'s buckets: the tag's manifest, to read its platforms."""
+    return ("regctl", "manifest", "get", "--format", "raw-body", f"registry.example/ns/{bucket}:sha-{bucket}")
+
+
+def _daemon(platform: str) -> dict[tuple[str, ...], Result]:
+    """A Docker daemon on `platform`, as `docker version` reports it."""
+    return {("docker", "version"): Result(0, f"{platform}\n")}
+
+
+def _pulls_and_builds(runner: RecordingRunner) -> list[str]:
+    """The docker commands that pull or build, leaving out the daemon platform read."""
+    return [c for c in runner.commands(binary="docker") if not c.startswith("docker version")]
 
 
 def _local_build(bucket: str) -> str:
@@ -789,23 +802,25 @@ class TestBuildCommand(unittest.TestCase):
             return image_cmds.cmd_build(cfg or _multi_cfg(), args)
 
     def test_pull_pulls_the_published_and_builds_the_rest(self) -> None:
-        runner = RecordingRunner({_probe_of("api"): Result(0), _probe_of("web"): NOT_FOUND})
+        runner = RecordingRunner(
+            {_fetch_of("api"): Result(0, _index(AMD)), _fetch_of("web"): NOT_FOUND, **_daemon(AMD)}
+        )
         self.assertEqual(self._build(runner, ["api", "web"], pull=True), 0)
         self.assertEqual(
-            runner.commands(binary="docker"),
+            _pulls_and_builds(runner),
             ["docker pull registry.example/ns/api:sha-api", _local_build("web")],
         )
         self.assertEqual(self.out.getvalue().splitlines(), ["pulled api", "built web"])
 
     def test_pull_asks_for_the_spec_platform(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(0)})
+        runner = RecordingRunner({_fetch_of("api"): Result(0, _index(AMD))})
         _ = self._build(runner, ["api"], cfg=_multi_cfg(api_platform="linux/amd64"), pull=True)
         self.assertEqual(
             runner.commands(binary="docker"), ["docker pull --platform linux/amd64 registry.example/ns/api:sha-api"]
         )
 
     def test_pull_builds_a_dirty_bucket_and_names_the_files(self) -> None:
-        runner = RecordingRunner({("regctl",): Result(0)})
+        runner = RecordingRunner({_fetch_of("api"): Result(0, _index(AMD)), **_daemon(AMD)})
         with unittest.mock.patch.object(git, "uncommitted_files", return_value=["web/app.py"]):
             self.assertEqual(self._build(runner, ["api", "web"], pull=True), 0)
         self.assertEqual(
@@ -855,14 +870,52 @@ class TestBuildCommand(unittest.TestCase):
     def test_a_failed_pull_reports_and_returns_its_code(self) -> None:
         runner = RecordingRunner(
             {
-                _probe_of("api"): Result(0),
-                _probe_of("web"): NOT_FOUND,
+                _fetch_of("api"): Result(0, _index(AMD)),
+                _fetch_of("web"): NOT_FOUND,
+                **_daemon(AMD),
                 ("docker", "pull"): Result(4),
                 tuple(_local_build("web").split()): Result(3),
             }
         )
         self.assertEqual(self._build(runner, ["api", "web"], pull=True), 4)
         self.assertEqual(self.out.getvalue().splitlines(), ["pull failed api", "build failed web"])
+
+    def test_pull_reuses_a_tag_that_holds_only_the_daemon_platform(self) -> None:
+        # An arm64 runner publishes arm64-only images; its next `--pull` must reuse them.
+        runner = RecordingRunner(
+            {
+                _fetch_of("api"): Result(0, _index(ARM)),
+                # The registry's answer to any other platform's probe.
+                ("regctl", "manifest", "get", "--platform"): Result(1, "", "platform not found: linux/amd64"),
+                **_daemon(ARM),
+            }
+        )
+        self.assertEqual(self._build(runner, ["api"], pull=True), 0)
+        self.assertEqual(_pulls_and_builds(runner), ["docker pull registry.example/ns/api:sha-api"])
+
+    def test_pull_builds_when_the_tag_lacks_the_daemon_platform(self) -> None:
+        runner = RecordingRunner({_fetch_of("api"): Result(0, _index(AMD)), **_daemon(ARM)})
+        self.assertEqual(self._build(runner, ["api"], pull=True), 0)
+        self.assertEqual(_pulls_and_builds(runner), [_local_build("api")])
+
+    def test_pull_checks_the_spec_platform_not_the_daemon(self) -> None:
+        runner = RecordingRunner({_fetch_of("api"): Result(0, _index(AMD)), **_daemon(ARM)})
+        _ = self._build(runner, ["api"], cfg=_multi_cfg(api_platform=AMD), pull=True)
+        self.assertEqual(
+            runner.commands(binary="docker"), ["docker pull --platform linux/amd64 registry.example/ns/api:sha-api"]
+        )
+
+    def test_pull_builds_a_single_manifest_of_another_platform(self) -> None:
+        # `regctl manifest get --platform` would pass a single manifest of any platform.
+        runner = RecordingRunner(
+            {
+                _fetch_of("api"): Result(0, '{"mediaType": "application/vnd.oci.image.manifest.v1+json"}'),
+                ("regctl", "image", "config"): Result(0, f"{AMD}\n"),
+                **_daemon(ARM),
+            }
+        )
+        self.assertEqual(self._build(runner, ["api"], pull=True), 0)
+        self.assertEqual(_pulls_and_builds(runner), [_local_build("api")])
 
     def test_missing_docker_errors_before_any_pull_or_build(self) -> None:
         runner = RecordingRunner({("regctl",): NOT_FOUND})
