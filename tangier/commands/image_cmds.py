@@ -17,7 +17,6 @@ from tangier.image import (
     config_platform_argv,
     copy_argv,
     destination_refs,
-    exists_argv,
     has_platform,
     image_ref,
     index_platforms,
@@ -45,20 +44,18 @@ def cmd_tag(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def published(runner: Runner, ref: str, tag: str, platform: str | None = "linux/amd64") -> bool:
-    """Whether `<ref>:<tag>` is already in its registry, for `platform` or, when None, for any.
+def tag_exists(runner: Runner, ref: str, tag: str) -> bool:
+    """Whether `<ref>:<tag>` is already in its registry, whatever platforms it holds.
 
     Only a "not found" answer means unpublished. A missing `regctl`, or a check
     that fails for any other reason (auth, network), raises: reporting "missing"
     would rebuild and re-push a published tag.
     """
     _need_regctl(runner)
-    result = runner.run(exists_argv(ref, tag, platform) if platform else manifest_argv(ref, tag))
+    result = runner.run(manifest_argv(ref, tag))
     if result.ok:
         return True
-    _raise_unless_not_found(
-        result.stderr, f"whether {ref}:{tag} is published" + (f" for {platform}" if platform else "")
-    )
+    _raise_unless_not_found(result.stderr, f"whether {ref}:{tag} is published")
     return False
 
 
@@ -75,8 +72,7 @@ def _need_regctl(runner: Runner) -> None:
 def platforms_at(runner: Runner, ref: str, tag: str) -> list[str] | None:
     """The platforms `<ref>:<tag>` holds, or None when the tag is not published.
 
-    Reads the index's platform list, or a single manifest's config: see
-    `manifest_argv` for why `published` cannot answer this.
+    Reads the index's platform list, or a single manifest's config.
     """
     _need_regctl(runner)
     result = runner.run(manifest_argv(ref, tag))
@@ -108,9 +104,20 @@ def cmd_exists(config: Config, args: argparse.Namespace) -> int:
 
     Both contracts on purpose: existing CI captures the string and compares it,
     so migration is a path swap; new callers can branch on the exit code.
+
+    With the spec's `platform` set, `exists` means the tag holds that platform;
+    without it, that the tag exists.
     """
     tag = args.tag or tag_for(config, args.bucket, args.head)
-    if published(_runner(args), image_ref(config, args.bucket), tag):
+    runner = _runner(args)
+    ref = image_ref(config, args.bucket)
+    spec = config.images.get(args.bucket)
+    if spec and spec.platform:
+        found = platforms_at(runner, ref, tag)
+        exists = found is not None and has_platform(found, spec.platform)
+    else:
+        exists = tag_exists(runner, ref, tag)
+    if exists:
         print("exists")
         return 0
     print("missing")
@@ -199,13 +206,13 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
             final = platforms_at(runner, ref, tag)
             if final is not None and has_platform(final, leg):
                 print(f"{ref}:{tag} already holds {leg}; skipping build")
-            elif published(runner, ref, leg_tag(tag, leg), leg):
+            elif tag_exists(runner, ref, leg_tag(tag, leg)):
                 print(f"{ref}:{leg_tag(tag, leg)} already published; skipping build")
             else:
                 return False
             return True
         refs = destination_refs(config, bucket, mirrors=with_mirrors)
-        have[bucket] = [r for r in refs if published(runner, r, tag, platform=None)]
+        have[bucket] = [r for r in refs if tag_exists(runner, r, tag)]
         return bool(have[bucket])
 
     steps = plan_build(config, names, args.head, force=args.force, dirty=dirty, is_published=is_published, tag=args.tag)
@@ -343,7 +350,7 @@ def cmd_merge(config: Config, args: argparse.Namespace) -> int:
         tag=args.tag,
         platforms_at=lambda ref, tag: platforms_at(runner, ref, tag),
         # A leg tag holds only the platform it names, so plain existence is enough.
-        leg_exists=lambda ref, tag, platform: published(runner, ref, leg_tag(tag, platform), platform),
+        leg_exists=lambda ref, tag, platform: tag_exists(runner, ref, leg_tag(tag, platform)),
     )
     if any(s.action == "merge" for s in steps) and runner.which("docker") is None:
         raise ImageError("docker not found on PATH — cannot merge")

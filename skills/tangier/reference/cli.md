@@ -84,7 +84,7 @@ Content-addressed image tags and builds. A tag is the bucket's hash.
 | Command | Flags | Behaviour | Exit |
 | --- | --- | --- | --- |
 | `image tag <bucket>` | `--head` | Print the bucket's tag. | 0, or 2 for an unknown bucket |
-| `image exists <bucket>` | `--tag`, `--head` | Print `exists` or `missing` for `linux/amd64`. Needs `regctl`. | 0 exists, 1 missing, 2 no `regctl` or a registry error |
+| `image exists <bucket>` | `--tag`, `--head` | Print `exists` or `missing`: the tag holds the image's `platform` when set, else the tag exists. Needs `regctl`. | 0 exists, 1 missing, 2 no `regctl` or a registry error |
 | `image build <bucket>...` | see below | Push or pull each bucket's image, building those that are not published. | 0, or the first failed step's exit code |
 | `image merge <bucket>...` | `--platforms`, `--no-mirrors`, `--tag`, `--head` | Join each bucket's `image build --leg` pushes into one multi-platform image and publish it. See below. | 0, or the first failed step's exit code |
 | `image registries` | `--no-mirrors` | Print `[registry] url`, then each `[registry] mirrors` entry, one per line. `--no-mirrors` prints `url` only. The build action reads it to choose its logins. | 0 |
