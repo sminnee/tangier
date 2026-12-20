@@ -387,6 +387,16 @@ def has_platform(platforms: Collection[str], want: str) -> bool:
     return False
 
 
+def host_platform(machine: str) -> str:
+    """The `linux/<arch>` platform of a host whose CPU `platform.machine()` names.
+
+    Python reports `x86_64` and `aarch64`; Docker names them `amd64` and `arm64`.
+    """
+    arch = machine.lower()
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(arch, arch)
+    return f"linux/{arch}"
+
+
 def native_platform_argv() -> list[str]:
     """The Docker daemon's own platform, such as `linux/arm64` on an arm64 runner."""
     return ["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]

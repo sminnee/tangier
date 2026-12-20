@@ -155,7 +155,7 @@ One image for several platforms is built on native runners, one per platform, th
    It prints `merged`, `copied` or `skipped` per bucket, and emits `tag` and `built` for one
    bucket, as `image build` does. It needs at least two platforms, `regctl`, and `docker` to join.
 
-`--leg --print` shows the `linux/amd64` leg, because reading the real platform needs a daemon.
+`--leg --print` shows this host's leg, because a dry run must work with no Docker daemon. A real run builds the daemon's platform.
 
 ## `deploy`
 

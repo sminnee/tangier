@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import platform as host
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -18,6 +19,7 @@ from tangier.image import (
     copy_argv,
     destination_refs,
     has_platform,
+    host_platform,
     image_ref,
     index_platforms,
     is_not_found,
@@ -169,9 +171,12 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
     # therefore emits no outputs either — there is no build to describe.
     if args.print:
         if args.leg:
-            # Reading the real platform would need a Docker daemon.
-            leg = "linux/amd64"
-            print("--leg --print shows the linux/amd64 leg; a real run builds the daemon's platform", file=sys.stderr)
+            # The dry run must work with no Docker daemon.
+            leg = host_platform(host.machine())
+            print(
+                f"--leg --print shows this host's {leg} leg; a real run builds the Docker daemon's platform",
+                file=sys.stderr,
+            )
         steps = plan_build(config, names, args.head, force=True, is_published=lambda b, t: False, tag=args.tag)
         for step in steps:
             print(" ".join(build_cmd(step.bucket, step.tag)))
