@@ -324,29 +324,25 @@ def plan_merge(
     return steps
 
 
-def exists_argv(ref: str, tag: str, platform: str = "linux/amd64") -> list[str]:
-    """The `regctl` probe for whether a tag is already published."""
-    return ["regctl", "manifest", "get", "--platform", platform, f"{ref}:{tag}"]
-
-
 def is_not_found(stderr: str) -> bool:
-    """Whether a failed `regctl manifest get` says the tag or platform is absent.
+    """Whether a failed `regctl manifest get` says the tag is absent.
 
     regctl exits 1 for every failure, so its message is the only signal. A
-    missing tag reads `not found [http 404] ... manifest unknown`, a tag
-    lacking the platform `platform not found: <p>`. Only those forms match, not
-    a bare "not found", which other failures can contain. Anything else, such
-    as `unauthorized` or a DNS failure, is an error, never a reason to rebuild.
+    missing tag reads `not found [http 404] ... manifest unknown`. Only those
+    forms match, not a bare "not found", which other failures can contain.
+    Anything else, such as `unauthorized` or a DNS failure, is an error, never
+    a reason to rebuild.
     """
     text = stderr.lower()
-    return any(form in text for form in ("[http 404]", "manifest unknown", "platform not found"))
+    return any(form in text for form in ("[http 404]", "manifest unknown"))
 
 
 def manifest_argv(ref: str, tag: str) -> list[str]:
     """The `regctl` fetch of a tag's top-level manifest, as JSON, to read its platforms.
 
-    Not `exists_argv`: `regctl manifest get --platform` ignores the platform
-    when the tag is a single manifest, not an index, and succeeds for any.
+    Its success also means the tag exists. No `--platform`: `regctl manifest
+    get --platform` ignores the platform when the tag is a single manifest,
+    not an index, and succeeds for any.
     """
     return ["regctl", "manifest", "get", "--format", "raw-body", f"{ref}:{tag}"]
 
@@ -407,7 +403,7 @@ def merge_argv(sources: list[str], targets: list[str]) -> list[str]:
 def digest_argv(ref: str, tag: str) -> list[str]:
     """The `regctl` lookup of a tag's top-level manifest digest.
 
-    No `--platform`, unlike `exists_argv`: for a multi-platform image this is
+    No `--platform`: for a multi-platform image this is
     the index digest, so the kubelet still picks its own platform.
     """
     return ["regctl", "image", "digest", f"{ref}:{tag}"]

@@ -94,7 +94,8 @@ For a `--push`, "published" means the tag exists, whatever platforms it holds. R
 fails on a registry with immutable tags, and on any other registry it replaces the image, so a
 tag an amd64 runner pushed is reused on an arm64 runner. A `--pull` counts a tag as published when
 it holds the platform the build would target: the image's `platform` when set, else the Docker
-daemon's own platform. If the registry check fails for any reason other than "not found", such as an auth
+daemon's own platform. `image exists` checks the image's `platform` when set, and otherwise
+only that the tag exists, so it needs no daemon. If the registry check fails for any reason other than "not found", such as an auth
 or network error, the command stops with regctl's message instead of rebuilding.
 
 A `--pull` build never writes the cache. Buildx keys a cached `RUN` layer by its command text, not

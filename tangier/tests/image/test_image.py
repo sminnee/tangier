@@ -61,14 +61,17 @@ def _spec(**kw) -> ImageSpec:
     return ImageSpec(dockerfile=kw.pop("dockerfile", "svc/Dockerfile"), **kw)
 
 
-def _cfg(mirrors: tuple[str, ...] = ()):
+def _cfg(mirrors: tuple[str, ...] = (), platform: str | None = None):
     registry: dict[str, object] = {"url": "registry.example/ns"}
     if mirrors:
         registry["mirrors"] = list(mirrors)
+    svc: dict[str, object] = {"dockerfile": "svc/Dockerfile"}
+    if platform:
+        svc["platform"] = platform
     return make_config(
         **{
             "registry": registry,
-            "image.svc": {"dockerfile": "svc/Dockerfile"},
+            "image.svc": svc,
             "svc": {"paths": ["svc/**"], "sha": True},
         }
     )
@@ -274,9 +277,34 @@ class TestExistsAndSkip(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             _ = image_cmds.cmd_exists(_cfg(), _args(runner))
         self.assertEqual(
-            runner.calls[0],
-            ["regctl", "manifest", "get", "--platform", "linux/amd64", "registry.example/ns/svc:abc1234567"],
+            runner.calls[0], ["regctl", "manifest", "get", "--format", "raw-body", "registry.example/ns/svc:abc1234567"]
         )
+
+    def _exists(self, runner, platform: str | None = None) -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _ = image_cmds.cmd_exists(_cfg(platform=platform), _args(runner))
+        return buf.getvalue().strip()
+
+    def test_exists_with_no_platform_accepts_any_platform(self) -> None:
+        runner = RecordingRunner({_tag_probe(REF): Result(0, _index(ARM))})
+        self.assertEqual(self._exists(runner), "exists")
+
+    def test_exists_checks_the_spec_platform(self) -> None:
+        self.assertEqual(self._exists(RecordingRunner({_tag_probe(REF): Result(0, _index(AMD))}), ARM), "missing")
+        self.assertEqual(self._exists(RecordingRunner({_tag_probe(REF): Result(0, _index(ARM))}), ARM), "exists")
+
+    def test_exists_with_a_platform_reports_a_missing_tag_as_missing(self) -> None:
+        self.assertEqual(self._exists(RecordingRunner({("regctl",): NOT_FOUND}), ARM), "missing")
+
+    def test_exists_reads_a_single_manifests_platform(self) -> None:
+        runner = RecordingRunner(
+            {
+                _tag_probe(REF): Result(0, '{"mediaType": "application/vnd.oci.image.manifest.v1+json"}'),
+                ("regctl", "image", "config"): Result(0, f"{AMD}\n"),
+            }
+        )
+        self.assertEqual(self._exists(runner, ARM), "missing")
 
     def test_build_skips_when_already_published(self) -> None:
         runner = RecordingRunner({("regctl",): Result(0)})
@@ -489,7 +517,6 @@ class TestIsNotFound(unittest.TestCase):
 
     def test_a_missing_tag_or_platform_is_not_found(self) -> None:
         self.assertTrue(is_not_found(NOT_FOUND.stderr))
-        self.assertTrue(is_not_found("platform not found: linux/mips64"))
 
     def test_auth_and_network_failures_are_not(self) -> None:
         self.assertFalse(is_not_found(UNAUTHORIZED.stderr))
@@ -511,12 +538,8 @@ MIRROR = "mirror.example/ns/svc"
 MIRROR_2 = "mirror2.example/ns/svc"
 
 
-def _probe(ref: str) -> tuple[str, ...]:
-    return ("regctl", "manifest", "get", "--platform", "linux/amd64", f"{ref}:abc1234567")
-
-
 def _tag_probe(ref: str) -> tuple[str, ...]:
-    """A `--push` probe: is the tag there, for any platform."""
+    """The tag's manifest fetch: every existence and platform probe runs it."""
     return ("regctl", "manifest", "get", "--format", "raw-body", f"{ref}:abc1234567")
 
 
@@ -677,7 +700,7 @@ class TestMirrors(unittest.TestCase):
         runner = RecordingRunner({("regctl",): Result(0)})
         with contextlib.redirect_stdout(io.StringIO()):
             _ = image_cmds.cmd_exists(_cfg(("mirror.example/ns",)), _args(runner))
-        self.assertEqual(runner.calls, [list(_probe(PRIMARY))])
+        self.assertEqual(runner.calls, [list(_tag_probe(PRIMARY))])
 
     def test_compose_reads_the_primary_only(self) -> None:
         from tangier import image as image_mod
@@ -1011,7 +1034,7 @@ def _final(ref: str) -> tuple[str, ...]:
 
 
 def _leg_probe(ref: str, platform: str, tag: str = TAG) -> tuple[str, ...]:
-    return ("regctl", "manifest", "get", "--platform", platform, f"{ref}:{tag}-{platform.replace('/', '-')}")
+    return ("regctl", "manifest", "get", "--format", "raw-body", f"{ref}:{tag}-{platform.replace('/', '-')}")
 
 
 def _registry(
