@@ -22,6 +22,7 @@ from tangier.image import (
     build_argv,
     copy_argv,
     has_platform,
+    host_platform,
     index_platforms,
     is_not_found,
     parse_image_tag,
@@ -1057,6 +1058,11 @@ def _registry(
 
 
 class TestPlatforms(unittest.TestCase):
+    def test_host_platform_uses_dockers_arch_names(self) -> None:
+        self.assertEqual(host_platform("x86_64"), AMD)
+        self.assertEqual(host_platform("aarch64"), ARM)
+        self.assertEqual(host_platform("ARM64"), ARM)
+
     def test_index_platforms_leave_out_attestations(self) -> None:
         self.assertEqual(index_platforms(_index(AMD, "linux/arm/v7")), [AMD, "linux/arm/v7"])
 
@@ -1319,12 +1325,13 @@ class TestLegAndMergeParser(unittest.TestCase):
                 rc = e.code if isinstance(e.code, int) else 1
         return rc, out.getvalue(), err.getvalue()
 
-    def test_leg_print_shows_the_amd64_leg_and_says_so(self) -> None:
-        rc, out, err = self._main("build", "svc", "--tag", "t", "--push", "--leg", "--print")
+    def test_leg_print_shows_the_host_leg_and_says_so(self) -> None:
+        with unittest.mock.patch.object(image_cmds.host, "machine", return_value="aarch64"):
+            rc, out, err = self._main("build", "svc", "--tag", "t", "--push", "--leg", "--print")
         self.assertEqual(rc, 0)
-        self.assertIn(f"--tag {PRIMARY}:t-linux-amd64 ", out)
+        self.assertIn(f"--tag {PRIMARY}:t-linux-arm64 ", out)
         self.assertNotIn(MIRROR, out)
-        self.assertIn("linux/amd64 leg", err)
+        self.assertIn("this host's linux/arm64 leg", err)
 
     def test_buildx_arg_accepts_a_value_that_starts_with_dashes(self) -> None:
         rc, out, _ = self._main("build", "svc", "--tag", "t", "--push", "--print", "--buildx-arg=--provenance=false")
