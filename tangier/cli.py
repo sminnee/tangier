@@ -9,7 +9,7 @@ import sys
 import tangier
 from tangier.commands import changemap_cmds, connect_cmds, deploy_cmds, gate_cmds, image_cmds, tailnet_cmds
 from tangier.commands.args import add_diff_args, add_full
-from tangier.config import Config, ConfigError, read_config
+from tangier.config import Config, ConfigError, read_config, read_config_with_local
 from tangier.connect import ConnectError, NeedsLogin
 from tangier.deploy import DeployError
 from tangier.gate import GateError
@@ -22,6 +22,9 @@ from tangier.tailnet import TailnetError
 # pipeline.toml at its root. TANGIER_CONFIG lets the parity harness point both
 # implementations at the same file without copying or symlinking it.
 DEFAULT_CONFIG = os.environ.get("TANGIER_CONFIG") or "pipeline.toml"
+
+# Groups that merge `<stem>.local.toml`; see skills/tangier/reference/pipeline-toml.md.
+LOCAL_CONFIG_GROUPS = frozenset({"image", "deploy", "connect"})
 
 
 def cli_main() -> None:
@@ -41,7 +44,12 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
         parser.print_help()
         return 1
     try:
-        config = read_config(args.config)
+        if args.group in LOCAL_CONFIG_GROUPS:
+            config, local_path = read_config_with_local(args.config)
+            if local_path:
+                print(f"tangier: applying local overrides from {local_path}", file=sys.stderr)
+        else:
+            config = read_config(args.config)
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return 2

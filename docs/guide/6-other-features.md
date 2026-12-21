@@ -202,6 +202,27 @@ says to run `aws sso login --profile <name>`, and ends with the line
 It needs the AWS CLI v2 and the Session Manager plugin. The rest is in the
 [CLI reference](../../skills/tangier/reference/cli.md#connect).
 
+### Deploy from a laptop to another environment
+
+To push and deploy your own code to an environment the committed `pipeline.toml` does not
+describe, write a `pipeline.local.toml` beside it and add it to `.gitignore`:
+
+```toml
+[registry]
+url = "ghcr.io/me/astronort"
+
+[deploy.dev]
+namespace = "astronort-dev"
+overlay   = "infra/k8s/overlays/dev"
+
+[aws-ssm.dev]
+role = "arn:aws:iam::606311892834:role/ci/askastro-deploy-dev"
+```
+
+`tangier image`, `deploy` and `connect` merge it over `pipeline.toml` and say so on stderr. Other
+commands ignore it. What it may hold is in the
+[`pipeline.toml` reference](../../skills/tangier/reference/pipeline-toml.md#pipelinelocaltoml).
+
 ## `tangier tailnet`
 
 A `tailnet` environment's CI reaches the cluster over a Tailscale tailnet. Each environment names

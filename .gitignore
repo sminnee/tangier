@@ -10,3 +10,4 @@ dist/
 uv.lock
 /build/
 .claude/settings.local.json
+pipeline.local.toml

@@ -30,6 +30,7 @@ you name a tag that collides with a reserved section.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import sys
@@ -529,6 +530,11 @@ def _parse_after(path: str, val: object) -> AfterHook:
         raise ConfigError(f"{path}: `[deploy] after` must be a string or a table, got {type(val).__name__}")
 
     return AfterHook(argv=_split_command(path, "`[deploy] after`", cmd), fatal=fatal)
+
+
+# The names under `[deploy]` that set how every environment deploys, rather
+# than name an environment. `_parse_deploy` reads each one.
+_DEPLOY_SETTINGS = frozenset({"connect", "digests", "after", "rollout"})
 
 
 def _parse_deploy(path: str, body: dict[str, Any]) -> DeploySettings:
@@ -1222,6 +1228,68 @@ def _load(path: str) -> dict[str, Any]:
             return tomllib.load(fh)
         except tomllib.TOMLDecodeError as e:
             raise ConfigError(f"{path}: {e}") from e
+
+
+_LOCAL_SECTIONS = {"registry", "deploy", "aws-ssm"}
+_LOCAL_REGISTRY_KEYS = {"url", "mirrors"}
+
+
+def local_config_path(path: str) -> str:
+    """The local override file beside a config: `ci/x.toml` -> `ci/x.local.toml`."""
+    stem, ext = os.path.splitext(path)
+    return f"{stem}.local{ext}"
+
+
+def read_config_with_local(path: str) -> tuple[Config, str | None]:
+    """Parse a config with its `<stem>.local.toml` merged over it, when that file exists.
+
+    Returns the config and the local path when it applied, else `None`. The
+    merge works on the raw tables, so the result passes every check the
+    baseline does. An error in the merged config names both files.
+    """
+    raw = _load(path)
+    local_path = local_config_path(path)
+    try:
+        raw_local = _load(local_path)
+    except FileNotFoundError:
+        return _parse_raw(raw, path), None
+    except OSError as e:
+        raise ConfigError(f"{local_path}: {e}") from e
+    _check_local(local_path, raw_local)
+    return _parse_raw(_merge_tables(raw, raw_local), f"{path} + {local_path}"), local_path
+
+
+def _check_local(path: str, raw: dict[str, Any]) -> None:
+    """Allow only `[registry]` url/mirrors, `[deploy.<env>]` and `[aws-ssm.<env>]` tables."""
+    allowed = ", ".join(sorted(_LOCAL_SECTIONS))
+    for key, body in raw.items():
+        if key not in _LOCAL_SECTIONS:
+            raise ConfigError(f"{path}: `[{key}]` is not allowed in a local config (allowed: {allowed})")
+        table = _require_table(path, key, body)
+        if key == "registry":
+            _check_keys(path, "registry", table, _LOCAL_REGISTRY_KEYS)
+            continue
+        for name, value in table.items():
+            if not isinstance(value, dict):
+                raise ConfigError(
+                    f"{path}: `[{key}].{name}` is not allowed in a local config (allowed: `[{key}.<env>]` tables)"
+                )
+            if key == "deploy" and name in _DEPLOY_SETTINGS:
+                raise ConfigError(
+                    f"{path}: `[deploy.{name}]` is not allowed in a local config (allowed: `[deploy.<env>]` tables)"
+                )
+
+
+def _merge_tables(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """`over` merged into a copy of `base`: tables merge key by key, anything else replaces."""
+    merged = dict(base)
+    for key, value in over.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = _merge_tables(current, value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def _parse_raw(raw: dict[str, Any], path: str) -> Config:
