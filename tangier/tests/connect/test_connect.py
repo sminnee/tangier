@@ -245,6 +245,15 @@ class TestOpen(ConnectCase):
         _ = self.open(healthy(caller="arn:aws:sts::2:assumed-role/deploy-uat/GitHubActions"))
         self.assertEqual(self.written(), kubeconfig())
 
+    def test_an_empty_role_overrides_a_shared_one_and_the_caller_signs_its_own_token(self) -> None:
+        shared = CONFIG.replace("[aws-ssm]\n", f'[aws-ssm]\nrole = "{ROLE}"\n')
+        self.config = write_config(self, shared.replace(f'[aws-ssm.uat]\nrole = "{ROLE}"', '[aws-ssm.uat]\nrole = ""'))
+        runner = healthy()
+        code, _, _ = self.open(runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.written(), kubeconfig(role_arn=False))
+        self.assertFalse([c for c in runner.commands(binary="aws") if "--role-arn" in c])
+
     def test_a_profile_is_pinned_in_the_kubeconfig(self) -> None:
         os.environ["AWS_PROFILE"] = "astro-admin"
         _ = self.open(healthy())
