@@ -32,7 +32,7 @@ from unittest import mock
 from tangier import cli, gate, git, home, jobs, limits, ranon, usage, watch
 from tangier.commands import gate_cmds
 from tangier.runner import Result, Subprocess
-from tangier.tests.support import RecordingRunner, make_git_repo
+from tangier.tests.support import RecordingRunner, make_git_repo, run_cli
 
 CONFIG = """\
 [inputs]
@@ -156,15 +156,8 @@ class JobCase(unittest.TestCase):
 
     def tangier(self, *argv: str, runner: Any = None, cwd: str | None = None) -> tuple[int, str, str]:
         runner = runner if runner is not None else InProcessRunner()
-        out, err = io.StringIO(), io.StringIO()
-        with (
-            contextlib.chdir(cwd or self.repo),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-            mock.patch.object(gate_cmds, "clock", lambda: self.lag + sum(runner.slept)),
-        ):
-            code = cli.main(list(argv), runner=runner)
-        return code, out.getvalue(), err.getvalue()
+        with mock.patch.object(gate_cmds, "clock", lambda: self.lag + sum(runner.slept)):
+            return run_cli(*argv, runner=runner, cwd=cwd or self.repo)
 
     def run_gates(self, *argv: str, runner: Any = None, cwd: str | None = None) -> tuple[int, str, str]:
         return self.tangier("gate", "run", *argv, "--base", "HEAD", "--full", runner=runner, cwd=cwd)

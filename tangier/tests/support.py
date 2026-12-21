@@ -15,8 +15,9 @@ import subprocess
 import tempfile
 from typing import Any
 
+from tangier import cli
 from tangier.config import Config, read_config
-from tangier.runner import Result
+from tangier.runner import Result, Runner
 
 # The checkout's root, for tests that read its files or run its `bin/` scripts.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -112,6 +113,21 @@ def write_config(testcase: Any, body: str) -> str:
         _ = fh.write(body)
     testcase.addCleanup(os.unlink, fh.name)
     return fh.name
+
+
+def run_cli(*argv: str, runner: Runner | None = None, cwd: str | None = None) -> tuple[int, str, str]:
+    """Run `tangier <argv>` in-process, in `cwd` when given. Returns (exit code, stdout, stderr).
+
+    An argparse exit counts as the exit code, so a usage error reads like any other.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    where = contextlib.chdir(cwd) if cwd else contextlib.nullcontext()
+    with where, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = cli.main(list(argv), runner=runner)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+    return code, out.getvalue(), err.getvalue()
 
 
 def make_git_repo(testcase: Any, files: dict[str, str]) -> str:

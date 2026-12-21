@@ -31,7 +31,15 @@ from tangier.image import (
     resolve_secrets,
 )
 from tangier.runner import Result
-from tangier.tests.support import NOT_FOUND, UNAUTHORIZED, RecordingRunner, make_config, make_git_repo, write_config
+from tangier.tests.support import (
+    NOT_FOUND,
+    UNAUTHORIZED,
+    RecordingRunner,
+    make_config,
+    make_git_repo,
+    run_cli,
+    write_config,
+)
 
 REF = "registry.example/ns/svc"
 
@@ -968,15 +976,7 @@ class TestBuildParser(unittest.TestCase):
 
     def _main(self, *argv: str) -> tuple[int, str, str]:
         """Exit code, stdout and stderr of `image build <argv>`."""
-        from tangier import cli
-
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                rc = cli.main(["--config", self.path, "image", "build", *argv])
-            except SystemExit as e:
-                rc = e.code if isinstance(e.code, int) else 1
-        return rc, out.getvalue(), err.getvalue()
+        return run_cli("--config", self.path, "image", "build", *argv)
 
     def test_neither_push_nor_pull_is_an_error(self) -> None:
         rc, _, err = self._main("a", "--tag", "t", "--print")
@@ -1305,15 +1305,7 @@ class TestLegAndMergeParser(unittest.TestCase):
         )
 
     def _main(self, *argv: str) -> tuple[int, str, str]:
-        from tangier import cli
-
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                rc = cli.main(["--config", self.path, "image", *argv])
-            except SystemExit as e:
-                rc = e.code if isinstance(e.code, int) else 1
-        return rc, out.getvalue(), err.getvalue()
+        return run_cli("--config", self.path, "image", *argv)
 
     def test_leg_print_shows_the_host_leg_and_says_so(self) -> None:
         with unittest.mock.patch.object(image_cmds.host, "machine", return_value="aarch64"):
