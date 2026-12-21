@@ -335,3 +335,36 @@ gates = ["lint", "test-backend"]
 `tangier gate run @merge` runs the set's gates once each, in config order. The set name follows
 the gate name rule, and may equal a gate's or group's name. An unknown entry or any other key is an
 error.
+
+## `pipeline.local.toml`
+
+A gitignored file beside the config that `image`, `deploy` and `connect` merge over it, so a
+laptop can push to another registry or deploy to another environment without editing the
+committed file. Its name is the config's stem plus `.local`: `pipeline.toml` gives
+`pipeline.local.toml`, and `--config ci/x.toml` gives `ci/x.local.toml`.
+
+```toml
+[registry]
+url = "ghcr.io/me/app"
+
+[deploy.dev]
+namespace = "app-dev"
+overlay   = "infra/k8s/overlays/dev"
+
+[aws-ssm.dev]
+role = "arn:aws:iam::1:role/dev-deploy"
+```
+
+- It may hold only `[registry]`, `[deploy.<env>]` tables and `[aws-ssm.<env>]` tables. Anything
+  else, such as `[gate]`, `[deploy] connect`, `[deploy.rollout]`, `[deploy.after]` or a scalar
+  on `[aws-ssm]`, exits 2 with an error that names the key.
+- A table the config lacks is added. A table the config has merges key by key, and so does a
+  nested table such as `[deploy.uat.vars]`. A list or a scalar replaces: `mirrors = []` clears
+  the mirrors. A key cannot be removed, only replaced.
+- The merged config must pass the same checks as the config. An error then names both files, as
+  `pipeline.toml + pipeline.local.toml: ...`.
+- A command that applies it prints `tangier: applying local overrides from <path>` on stderr.
+- `changemap`, `gate` and `tailnet` never read it, so change maps and gate records do not depend
+  on who ran them.
+
+Add it to the repo's `.gitignore`. A committed copy would apply in CI too.
