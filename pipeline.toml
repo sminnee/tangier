@@ -115,7 +115,9 @@ unittest_items = "tangier/tests/core"
 
 [changemap-tests]
 paths = "tangier/tests/changemap/**"
-depends = "changemap-src"
+# `build-matrix --missing` uses the image code. The edge is here because
+# `image-src` depends on `changemap-src`: on that tag it would be a cycle.
+depends = ["changemap-src", "image-src"]
 unittest_items = "tangier/tests/changemap"
 
 [image-tests]
