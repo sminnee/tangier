@@ -195,10 +195,13 @@ To break glass from a laptop, sign in with a profile that can use SSM and EC2 on
 and can assume the role, then open the same tunnel CI uses:
 
 ```sh
-export KUBECONFIG=$(tangier connect open uat)
+KUBECONFIG=$(tangier connect open uat)
+export KUBECONFIG
 kubectl auth whoami
 tangier connect close uat
 ```
+
+Export on its own line: `export KUBECONFIG=$(...)` succeeds even when `open` fails.
 
 The kubeconfig's context is `<cluster_name>-<env>`, here `askastro-uat`, so the kubeconfigs of several
 environments merge. To use their tunnels at the same time, give each environment its own `local_port`.
@@ -211,7 +214,21 @@ its SSO login has expired, `open` exits 3,
 says to run `aws sso login --profile <name>`, and ends with the line
 `tangier connect: needs-login profile=<name>`, so a tool can log in and try once more.
 
-It needs the AWS CLI v2 and the Session Manager plugin. The rest is in the
+In a script or a CI step, pass `--owner-pid $$`, and the tunnel stops within about 5 seconds of the
+script's shell exiting, however it exits:
+
+```sh
+set -e
+KUBECONFIG=$(tangier connect open uat --owner-pid $$)
+export KUBECONFIG
+kubectl diff -k infra/k8s/overlays/uat
+```
+
+A reused tunnel keeps the owner it was opened with, or none, so it can stop while a second script
+still uses it. For scripts that overlap, open the tunnel first without an owner, and close it after
+the last one. A tunnel whose owner has already exited is replaced.
+
+`open` needs the AWS CLI v2 and the Session Manager plugin. The rest is in the
 [CLI reference](../../skills/tangier/reference/cli.md#connect).
 
 ### Deploy from a laptop to another environment

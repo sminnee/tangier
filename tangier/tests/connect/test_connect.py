@@ -4,15 +4,19 @@ The fake answers every `aws` call and the port probe, so each failure path runs
 without AWS. Errors are asserted on the fragment a person acts on.
 """
 
+import contextlib
 import json
 import os
+import select
+import signal
 import stat
 import tempfile
 import unittest
+import warnings
 from unittest import mock
 
-from tangier.connect import OPEN_POLLS
-from tangier.runner import Result
+from tangier.connect import OPEN_POLLS, owner_watch_argv
+from tangier.runner import Result, Subprocess
 from tangier.tests.support import RecordingRunner, run_cli, write_config
 
 ROLE = "arn:aws:iam::1:role/ci/deploy-uat"
@@ -130,8 +134,8 @@ class ConnectCase(unittest.TestCase):
     def run_cli(self, *argv: str, runner: RecordingRunner | None = None) -> tuple[int, str, str]:
         return run_cli("--config", self.config, "connect", *argv, runner=runner or RecordingRunner())
 
-    def open(self, runner: RecordingRunner) -> tuple[int, str, str]:
-        return self.run_cli("open", "uat", "--dir", self.dir, runner=runner)
+    def open(self, runner: RecordingRunner, *flags: str) -> tuple[int, str, str]:
+        return self.run_cli("open", "uat", "--dir", self.dir, *flags, runner=runner)
 
     def written(self) -> str:
         with open(os.path.join(self.dir, "kubeconfig")) as fh:
@@ -436,12 +440,127 @@ class TestOpen(ConnectCase):
             _ = self.open(runner)
         self.assertIn(["kill", "--", "-4242"], runner.calls)
 
+    def test_an_owner_gets_a_watcher_for_the_session_group(self) -> None:
+        runner = healthy()
+        code, _, err = self.open(runner, "--owner-pid", "777")
+        self.assertEqual(code, 0)
+        session, watcher = runner.spawned
+        self.assertIn("start-session", session)
+        self.assertEqual(watcher, owner_watch_argv(777, 4242))
+        self.assertIn("stops when process 777 exits", err)
+        self.assertEqual(self.recorded(), "4242")
+
+    def test_the_watcher_runs_while_the_port_is_still_closed(self) -> None:
+        runner = healthy({PROBE: Result(1)})
+        code, _, _ = self.open(runner, "--owner-pid", "777")
+        self.assertEqual(code, 2)
+        self.assertIn(owner_watch_argv(777, 4242), runner.spawned)
+
+    def test_a_bad_or_dead_owner_starts_nothing(self) -> None:
+        for pid in ("0", "-1", "777"):
+            with self.subTest(pid=pid):
+                runner = healthy({("kill", "-0", "777"): Result(1)})
+                code, out, err = self.open(runner, "--owner-pid", pid)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("--owner-pid", err)
+                self.assertEqual(runner.commands(binary="aws"), [])
+                self.assertEqual(runner.spawned, [])
+
+    def test_a_reused_tunnel_keeps_its_owner_and_says_so(self) -> None:
+        self.assertEqual(self.open(healthy(), "--owner-pid", "555")[0], 0)
+        runner = healthy({("ps", "-o", "args=", "-p", "4242"): Result(0, stdout=SESSION_ARGS), PROBE: Result(0)})
+        code, _, err = self.open(runner, "--owner-pid", "777")
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.spawned, [])
+        self.assertIn("it stops when process 555 exits", err)
+
+    def test_a_reused_tunnel_without_an_owner_gains_none(self) -> None:
+        self.assertEqual(self.open(healthy())[0], 0)
+        runner = healthy({("ps", "-o", "args=", "-p", "4242"): Result(0, stdout=SESSION_ARGS), PROBE: Result(0)})
+        code, _, err = self.open(runner, "--owner-pid", "777")
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.spawned, [])
+        self.assertIn("it stops only when it is closed", err)
+
+    def test_a_tunnel_whose_owner_exited_is_replaced(self) -> None:
+        # The port still answers: the old owner's watcher has not polled yet.
+        self.assertEqual(self.open(healthy(), "--owner-pid", "555")[0], 0)
+        runner = healthy(
+            {
+                ("ps", "-o", "args=", "-p", "4242"): Result(0, stdout=SESSION_ARGS),
+                ("kill", "-0", "555"): Result(1),
+            }
+        )
+        code, _, err = self.open(runner, "--owner-pid", "777")
+        self.assertEqual(code, 0)
+        self.assertIn("process 555, has exited; replacing it", err)
+        self.assertIn(["kill", "--", "-4242"], runner.calls)
+        self.assertEqual(runner.spawned[1], owner_watch_argv(777, 4242))
+
     def test_an_environment_of_another_method_names_it(self) -> None:
         runner = RecordingRunner()
         code, _, err = self.run_cli("open", "legacy", runner=runner)
         self.assertEqual(code, 2)
         self.assertIn("connects by tailnet", err)
         self.assertEqual(runner.calls, [])
+
+
+class TestOwnerWatch(unittest.TestCase):
+    """The watcher command itself, against real processes. A fake runner cannot prove it."""
+
+    def spawn(self, argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
+        with warnings.catch_warnings():
+            # `spawn` drops its Popen while the process runs, by design.
+            warnings.simplefilter("ignore", ResourceWarning)
+            pid = Subprocess().spawn(argv, log=os.devnull, pass_fds=pass_fds)
+
+        def stop() -> None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+            with contextlib.suppress(ChildProcessError):
+                _ = os.waitpid(pid, 0)
+
+        self.addCleanup(stop)
+        return pid
+
+    def test_the_whole_session_group_ends_after_the_owner_does(self) -> None:
+        # Each process in the session holds the pipe's write end, so the read end
+        # reaches end-of-file only once the last of them is gone.
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        owner = self.spawn(["sleep", "60"])
+        session = self.spawn(["bash", "-c", "sleep 60 & wait"], pass_fds=(write_end,))
+        os.close(write_end)
+        watcher = self.spawn(owner_watch_argv(owner, session, 0.05))
+
+        ended, _, _ = select.select([read_end], [], [], 0.3)
+        self.assertEqual(ended, [], "the session ended while its owner still ran")
+
+        os.kill(owner, signal.SIGKILL)
+        # `kill -0` succeeds on a zombie, so reap the owner.
+        _ = os.waitpid(owner, 0)
+        ended, _, _ = select.select([read_end], [], [], 10)
+        self.assertEqual(ended, [read_end], "the session outlived its owner")
+        self.assertEqual(os.read(read_end, 1), b"")
+        _, status = os.waitpid(watcher, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+    def test_the_watcher_ends_with_the_session_and_leaves_the_owner(self) -> None:
+        owner = self.spawn(["sleep", "60"])
+        session = self.spawn(["sleep", "60"])
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        watcher = self.spawn(owner_watch_argv(owner, session, 0.05), pass_fds=(write_end,))
+        os.close(write_end)
+
+        os.kill(session, signal.SIGKILL)
+        _ = os.waitpid(session, 0)
+        ended, _, _ = select.select([read_end], [], [], 10)
+        self.assertEqual(ended, [read_end], "the watcher outlived the session")
+        _, status = os.waitpid(watcher, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+        self.assertEqual(os.waitpid(owner, os.WNOHANG), (0, 0), "the owner was stopped")
 
 
 class TestClose(ConnectCase):

@@ -47,7 +47,11 @@ def cmd_open(config: Config, args: argparse.Namespace) -> int:
     else:
         workdir, stop = _fixed_dir(args.env), f"tangier connect close {args.env}"
     kubeconfig, pid = open_tunnel(
-        runner_for(args, echo=False), settings, workdir, profile=applied_profile(settings, os.environ)
+        runner_for(args, echo=False),
+        settings,
+        workdir,
+        profile=applied_profile(settings, os.environ),
+        owner_pid=args.owner_pid,
     )
     hint = f"`{stop}`" if stop else f"`kill -- -{pid}`"
     print(f"tangier connect: the tunnel runs as process group {pid}; stop it with {hint}", file=sys.stderr)
@@ -82,6 +86,13 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
         "--dir",
         help="where to write the kubeconfig and session log (default: a new dir under $RUNNER_TEMP, "
         "else ~/.kube/tangier/<env>)",
+    )
+    _ = op.add_argument(
+        "--owner-pid",
+        type=int,
+        metavar="PID",
+        help="stop the tunnel soon after this process exits, such as `$$` for the calling shell "
+        "(default: it runs until `close`); a reused tunnel keeps its first owner",
     )
     op.set_defaults(func=cmd_open)
 
