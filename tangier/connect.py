@@ -4,7 +4,9 @@ Only `aws-ssm` needs code here: `open_tunnel` and `close_tunnel`. The deploy
 action joins the tailnet itself, and `none` uses the caller's kubeconfig.
 
 `open_tunnel` records the session's process group in `session.pid` in its
-directory, so a later `open` there reuses it and `close` stops it.
+directory, so a later `open` there reuses it and `close` stops it. With an
+owner, recorded in `owner.pid`, a second process beside the session stops it
+once the owner exits.
 
 Every external call goes through the Runner, the port probe included, so each
 failure path is testable without AWS.
@@ -24,6 +26,17 @@ from tangier.runner import Runner
 
 # How long the port-forward has to open, in one-second polls.
 OPEN_POLLS = 60
+
+# How often the watcher checks that the owner still runs.
+OWNER_POLL_SECONDS = 5
+
+# $1 is the owner, $2 the session's process group, $3 the poll interval.
+# The loop also ends when the session does, so `close` leaves no watcher behind.
+_OWNER_WATCH = """\
+while kill -0 "$1" && kill -0 "$2"; do sleep "$3"; done 2>/dev/null
+kill -- "-$2" 2>/dev/null
+exit 0
+"""
 
 
 class ConnectError(RuntimeError):
@@ -236,9 +249,23 @@ def _record_path(workdir: str) -> str:
     return os.path.join(workdir, "session.pid")
 
 
+def _owner_path(workdir: str) -> str:
+    return os.path.join(workdir, "owner.pid")
+
+
+def _read_pid(path: str) -> int | None:
+    try:
+        with open(path) as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
 def _forget(workdir: str) -> None:
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(_record_path(workdir))
+    for path in (_record_path(workdir), _owner_path(workdir)):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
 
 
 def find_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str) -> int | None:
@@ -248,16 +275,16 @@ def find_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str) -> int | None
     never stop an unrelated process, nor another environment's tunnel. The
     leader must run `ssm start-session` to `settings.local_port`.
     """
-    try:
-        with open(_record_path(workdir)) as fh:
-            pid = int(fh.read().strip())
-    except (OSError, ValueError):
-        return None
-    if pid <= 0 or not runner.run(["kill", "-0", str(pid)]).ok:
+    pid = _read_pid(_record_path(workdir))
+    if pid is None or not _is_running(runner, pid):
         return None
     args = runner.run(["ps", "-o", "args=", "-p", str(pid)])
     ours = "start-session" in args.stdout and f"localPortNumber={settings.local_port}" in args.stdout
     return pid if args.ok and ours else None
+
+
+def _is_running(runner: Runner, pid: int) -> bool:
+    return runner.run(["kill", "-0", str(pid)]).ok
 
 
 def stop_tunnel(runner: Runner, pid: int) -> None:
@@ -278,7 +305,27 @@ def close_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str) -> int | Non
     return pid
 
 
-def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: str | None = None) -> tuple[str, int]:
+def owner_watch_argv(owner_pid: int, session: int, interval: float = OWNER_POLL_SECONDS) -> list[str]:
+    """The command that waits for `owner_pid` to exit, then stops the process group `session`."""
+    return ["bash", "-c", _OWNER_WATCH, "tangier-connect-owner", str(owner_pid), str(session), str(interval)]
+
+
+def _check_owner(runner: Runner, owner_pid: int) -> None:
+    # `kill -0 0` signals the caller's own group and succeeds, so check the range too.
+    if owner_pid < 1:
+        raise ConnectError(f"--owner-pid {owner_pid} is not a process ID")
+    if not _is_running(runner, owner_pid):
+        raise ConnectError(f"--owner-pid {owner_pid} names no running process that you can signal")
+
+
+def open_tunnel(
+    runner: Runner,
+    settings: AwsSsmEnv,
+    workdir: str,
+    *,
+    profile: str | None = None,
+    owner_pid: int | None = None,
+) -> tuple[str, int]:
     """Open the SSM port-forward for `settings` and write its kubeconfig in `workdir`.
 
     Returns the kubeconfig's path and the session's process group. The session
@@ -291,7 +338,15 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     A live tunnel recorded in `workdir` whose port answers is reused: this
     returns its kubeconfig and group and starts nothing. The credentials and
     token checks still run first, so an expired login still raises.
+
+    With `owner_pid`, a new tunnel stops soon after that process exits, even
+    while this call still waits for the port. A reused tunnel keeps the owner it
+    was opened with, or none. A tunnel whose owner has exited is replaced, not
+    reused, because its watcher is about to stop it.
     """
+    if owner_pid is not None:
+        _check_owner(runner, owner_pid)
+
     for program in ("aws", "session-manager-plugin"):
         if runner.which(program) is None:
             raise ConnectError(
@@ -326,10 +381,15 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
     kubeconfig = os.path.join(workdir, "kubeconfig")
     recorded = find_tunnel(runner, settings, workdir)
     if recorded is not None:
-        if port_answers(runner, settings.local_port) and os.path.exists(kubeconfig):
-            _log(f"reusing the tunnel on 127.0.0.1:{settings.local_port}")
+        owner = _read_pid(_owner_path(workdir))
+        if owner is not None and not _is_running(runner, owner):
+            _log(f"the owner of the tunnel in process group {recorded}, process {owner}, has exited; replacing it")
+        elif port_answers(runner, settings.local_port) and os.path.exists(kubeconfig):
+            until = f"when process {owner} exits" if owner is not None else "only when it is closed"
+            _log(f"reusing the tunnel on 127.0.0.1:{settings.local_port}; it stops {until}")
             return kubeconfig, recorded
-        _log(f"the tunnel in process group {recorded} does not answer; replacing it")
+        else:
+            _log(f"the tunnel in process group {recorded} does not answer; replacing it")
         stop_tunnel(runner, recorded)
     _forget(workdir)
 
@@ -382,12 +442,16 @@ def open_tunnel(runner: Runner, settings: AwsSsmEnv, workdir: str, *, profile: s
         log=session_log,
     )
     try:
+        if owner_pid is not None:
+            _ = runner.spawn(owner_watch_argv(owner_pid, pid), log=session_log)
+            _write_private(_owner_path(workdir), f"{owner_pid}\n")
         _write_private(_record_path(workdir), f"{pid}\n")
         for _ in range(OPEN_POLLS):
             if port_answers(runner, settings.local_port):
-                _log(f"{target}:{settings.remote_port} on 127.0.0.1:{settings.local_port}")
+                owned = f"; it stops when process {owner_pid} exits" if owner_pid is not None else ""
+                _log(f"{target}:{settings.remote_port} on 127.0.0.1:{settings.local_port}{owned}")
                 return kubeconfig, pid
-            if not runner.run(["kill", "-0", str(pid)]).ok:
+            if not _is_running(runner, pid):
                 break
             runner.sleep(1)
         raise ConnectError(f"the port-forward did not open. Session log:\n{_read(session_log)}")
