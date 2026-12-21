@@ -257,7 +257,7 @@ Every key may sit on `[aws-ssm]`, as a default, or on `[aws-ssm.<env>]`, which o
 | `region` | required | The AWS region of the nodes, the SSM parameter and the token. |
 | `node_tag` | required | The `Name` tag of the cluster's nodes. A glob such as `myorg-k3s-*` works. |
 | `ca_parameter` | required | The SSM parameter holding the API server's CA certificate, in PEM. |
-| `cluster_name` | required | The cluster ID aws-iam-authenticator checks the token against. |
+| `cluster_name` | required | The cluster ID aws-iam-authenticator checks the token against. The kubeconfig context is `<cluster_name>-<env>`. |
 | `local_port` | `6443` | The port the tunnel listens on at `127.0.0.1`. |
 | `remote_port` | `6443` | The API server's port on the node. |
 | `profile` | none | The AWS CLI profile `connect` uses when `AWS_PROFILE` is unset. It is skipped when `AWS_ACCESS_KEY_ID` is set, as in CI. |

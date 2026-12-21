@@ -78,7 +78,7 @@ def kubeconfig(role_arn: bool = True, profile: str | None = None) -> str:
             "apiVersion: v1",
             "kind: Config",
             "clusters:",
-            '  - name: "astro"',
+            '  - name: "astro-uat"',
             "    cluster:",
             '      server: "https://127.0.0.1:7443"',
             '      certificate-authority-data: "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg=="',
@@ -101,11 +101,11 @@ def kubeconfig(role_arn: bool = True, profile: str | None = None) -> str:
             *role,
             *env,
             "contexts:",
-            '  - name: "astro"',
+            '  - name: "astro-uat"',
             "    context:",
-            '      cluster: "astro"',
+            '      cluster: "astro-uat"',
             '      user: "astro-uat"',
-            'current-context: "astro"',
+            'current-context: "astro-uat"',
             "",
         ]
     )
@@ -365,6 +365,7 @@ class TestOpen(ConnectCase):
         self.assertEqual(out.strip(), os.path.join(self.dir, "kubeconfig"))
         self.assertEqual(len(runner.spawned), 1)
         self.assertIn('"arn:aws:iam::1:role/ci/deploy-cluster"', self.written())
+        self.assertIn('current-context: "astro-cluster"', self.written())
 
     def test_no_online_node_names_the_node_tag(self) -> None:
         runner = healthy({("aws", "ssm", "describe-instance-information"): Result(0, stdout="[]")})
