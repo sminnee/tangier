@@ -24,6 +24,7 @@ from tangier.tests.support import (
     RecordingRunner,
     make_config,
     make_git_repo,
+    run_cli,
     to_toml,
     write_config,
 )
@@ -530,6 +531,12 @@ class TestCli(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             rc = cli.main(["--config", path, "changemap", "list"])
         self.assertEqual(rc, 2)
+
+    def test_malformed_toml_exits_2(self) -> None:
+        path = write_config(self, "[a\n")
+        rc, out, err = run_cli("--config", path, "changemap", "list")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertTrue(err.startswith(f"config error: {path}: "), err)
 
     def test_list_prints_tags_and_globs(self) -> None:
         path = write_config(self, '[b]\npaths = "b/**"\nsha = true\n[a]\npaths = "a/**"\nsha = true\n')

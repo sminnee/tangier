@@ -1211,7 +1211,21 @@ def _var_stem(bucket: str) -> str:
 
 
 def read_config(path: str) -> Config:
-    """Parse `pipeline.toml`.
+    """Parse `pipeline.toml`."""
+    return _parse_raw(_load(path), path)
+
+
+def _load(path: str) -> dict[str, Any]:
+    """Load a TOML file. Malformed TOML is a `ConfigError` that names the file."""
+    with open(path, "rb") as fh:
+        try:
+            return tomllib.load(fh)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path}: {e}") from e
+
+
+def _parse_raw(raw: dict[str, Any], path: str) -> Config:
+    """Parse a loaded config. `path` labels every error.
 
     Three phases: partition top-level keys into reserved sections and tags;
     merge bare and `[tags.*]` tag tables into one flat map and validate each;
@@ -1219,9 +1233,6 @@ def read_config(path: str) -> Config:
     whole tag set — which is what lets `depends` refer forward across the
     bare/nested boundary.
     """
-    with open(path, "rb") as fh:
-        raw = tomllib.load(fh)
-
     cfg = Config()
 
     # --- A. Partition -----------------------------------------------------
