@@ -12,13 +12,9 @@ from __future__ import annotations
 
 import argparse
 
+from tangier.commands.args import runner_for
 from tangier.config import Config
-from tangier.runner import Runner, Subprocess
 from tangier.tailnet import TailnetError, context_matches, parse_status
-
-
-def _runner(args: argparse.Namespace) -> Runner:
-    return getattr(args, "runner", None) or Subprocess()
 
 
 def cmd_check(config: Config, args: argparse.Namespace) -> int:
@@ -27,7 +23,7 @@ def cmd_check(config: Config, args: argparse.Namespace) -> int:
     Ordered cheapest-and-most-fundamental first, so the message a user sees
     names the earliest broken link rather than a symptom further down.
     """
-    runner = _runner(args)
+    runner = runner_for(args, echo=False)
     env_name = getattr(args, "env", None)
 
     # 1. Is tailscale installed at all?

@@ -13,6 +13,7 @@ import os
 import string
 import sys
 
+from tangier.commands.args import runner_for
 from tangier.config import Config, DeployEnv, Workload, digest_var_for, version_var_for
 from tangier.deploy import (
     DeployError,
@@ -43,11 +44,7 @@ from tangier.manifests import (
     pass_one,
     split_documents,
 )
-from tangier.runner import Runner, Subprocess
-
-
-def _runner(args: argparse.Namespace) -> Runner:
-    return getattr(args, "runner", None) or Subprocess()
+from tangier.runner import Runner
 
 
 def deploy_vars(runner: Runner, cfg: Config, env: DeployEnv, head: str) -> dict[str, str]:
@@ -85,14 +82,14 @@ def _render(runner: Runner, cfg: Config, env, subst_vars: dict[str, str]) -> str
 def cmd_render(config: Config, args: argparse.Namespace) -> int:
     """Print the manifests a deploy would apply — how a human debugs an allowlist miss."""
     env = resolve_env(config, args.env)
-    runner = _runner(args)
+    runner = runner_for(args, echo=False)
     print(_render(runner, config, env, deploy_vars(runner, config, env, args.head)), end="")
     return 0
 
 
 def cmd_versions(config: Config, args: argparse.Namespace) -> int:
     env = resolve_env(config, args.env)
-    for key, value in deploy_vars(_runner(args), config, env, args.head).items():
+    for key, value in deploy_vars(runner_for(args, echo=False), config, env, args.head).items():
         print(f"{key}={value}")
     return 0
 
@@ -121,7 +118,7 @@ def compare_table(runner: Runner, config: Config, env, head: str) -> str:
 def cmd_compare_env(config: Config, args: argparse.Namespace) -> int:
     """Print the build table for a live environment — a read-only diagnostic."""
     env = resolve_env(config, args.compare_env)
-    print(compare_table(_runner(args), config, env, args.head), end="")
+    print(compare_table(runner_for(args, echo=False), config, env, args.head), end="")
     return 0
 
 
@@ -133,7 +130,7 @@ def _bucket_versions(cfg: Config, head: str) -> dict[str, str]:
 
 def cmd_deploy(config: Config, args: argparse.Namespace) -> int:
     env = resolve_env(config, args.env)
-    runner = _runner(args)
+    runner = runner_for(args, echo=False)
     if runner.which("kubectl") is None:
         raise DeployError("kubectl not found on PATH")
 
