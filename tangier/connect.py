@@ -131,8 +131,12 @@ def _holds_role(caller_arn: str, role_arn: str) -> bool:
 
 
 def kubeconfig_yaml(settings: AwsSsmEnv, ca_data: str, token: list[str], profile: str | None) -> str:
-    """A kubeconfig for the tunnel's local port. Each string is JSON-quoted, which YAML reads as-is."""
-    name = settings.cluster_name
+    """A kubeconfig for the tunnel's local port. Each string is JSON-quoted, which YAML reads as-is.
+
+    The cluster, user and context share one name that includes the environment,
+    so two environments' kubeconfigs merge without either replacing the other's.
+    """
+    name = f"{settings.cluster_name}-{settings.name}"
     q = json.dumps
     lines = [
         "apiVersion: v1",
@@ -143,7 +147,7 @@ def kubeconfig_yaml(settings: AwsSsmEnv, ca_data: str, token: list[str], profile
         f"      server: {q(f'https://127.0.0.1:{settings.local_port}')}",
         f"      certificate-authority-data: {q(ca_data)}",
         "users:",
-        f"  - name: {q(f'{name}-{settings.name}')}",
+        f"  - name: {q(name)}",
         "    user:",
         "      exec:",
         "        apiVersion: client.authentication.k8s.io/v1beta1",
@@ -159,7 +163,7 @@ def kubeconfig_yaml(settings: AwsSsmEnv, ca_data: str, token: list[str], profile
         f"  - name: {q(name)}",
         "    context:",
         f"      cluster: {q(name)}",
-        f"      user: {q(f'{name}-{settings.name}')}",
+        f"      user: {q(name)}",
         f"current-context: {q(name)}",
         "",
     ]

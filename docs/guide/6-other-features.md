@@ -191,6 +191,9 @@ kubectl auth whoami
 tangier connect close uat
 ```
 
+The kubeconfig's context is `<cluster_name>-<env>`, here `askastro-uat`, so the kubeconfigs of several
+environments merge. To use their tunnels at the same time, give each environment its own `local_port`.
+
 `open` uses `AWS_PROFILE` when it is set. Otherwise it uses `[aws-ssm] profile`, unless
 `AWS_ACCESS_KEY_ID` is set, as in CI. The tunnel
 outlives the command. A second `open` of the same environment reuses it and prints the same

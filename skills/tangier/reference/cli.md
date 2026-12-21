@@ -205,6 +205,7 @@ fatal `[deploy] after` hook that fails also exits non-zero.
 
 - Picks a running node named `node_tag` that SSM reports online, and starts the port-forward in the background.
 - Writes a mode-600 kubeconfig, records the session in `DIR/session.pid`, and prints the kubeconfig's path once the local port answers.
+- The kubeconfig's context, cluster and user are all named `<cluster_name>-<env>`, so kubeconfigs of several environments merge. Tunnels open at the same time need a different `local_port` each.
 - The token command carries `--role-arn` unless the caller already is the role.
 - Every `aws` call runs under the profile that applies: `AWS_PROFILE`, else none when `AWS_ACCESS_KEY_ID` is set, else `[aws-ssm] profile`. The kubeconfig pins it.
 - When a live session recorded in `DIR` still answers, it prints the same path and starts no second one. The credentials and token checks run first. A reused tunnel keeps its kubeconfig and the profile pinned in it.
