@@ -20,17 +20,13 @@ from typing import Any, NamedTuple
 
 import tangier
 from tangier import gate, git, home, jobs, junit, limits, ranon, stats, usage, watch
-from tangier.commands.args import add_diff_args, add_full
+from tangier.commands.args import add_diff_args, add_full, runner_for
 from tangier.config import Config, GateSpec, gate_groups, gate_output_name
 from tangier.github import emit_outputs, write_summary
-from tangier.runner import Runner, Subprocess
+from tangier.runner import Runner
 
 # The run clock. Tests patch this.
 clock = time.monotonic
-
-
-def _runner(args: argparse.Namespace, *, echo: bool = True) -> Runner:
-    return getattr(args, "runner", None) or Subprocess(echo=echo)
 
 
 def cmd_list(config: Config, args: argparse.Namespace) -> int:
@@ -150,7 +146,7 @@ def _run_as_job(config: Config, args: argparse.Namespace) -> int:
         held.append(jobs.hold_procs(args.job_dir))
         cfg = home.load_config()
         if not jobs.has_slot(args.job_dir):
-            held.append(jobs.claim_slot(args.job_dir, _runner(args), cfg.max_running))
+            held.append(jobs.claim_slot(args.job_dir, runner_for(args, echo=True), cfg.max_running))
         if cfg.cpus is not None:
             limits.pin(jobs.slot_index(args.job_dir), cfg.cpus)
         reporter = jobs.JobReporter(args.job_dir)
@@ -174,11 +170,11 @@ def _start_job(config: Config, args: argparse.Namespace, names: list[str]) -> in
     With `[jobs] memory` set, the job runs under the memory cap, and a cap that cannot be set
     starts no job. See `[job-limits]`.
     """
-    waiter = _Waiter(_runner(args), _limit(args, WAIT_LIMIT if args.wait else 0), cancels=True)
+    waiter = _Waiter(runner_for(args, echo=True), _limit(args, WAIT_LIMIT if args.wait else 0), cancels=True)
     memory = home.load_config().memory
     if memory is not None:
         # Quiet: the probe is not one of the run's commands.
-        limits.check(_runner(args, echo=False), memory)
+        limits.check(runner_for(args, echo=False), memory)
 
     def start_and_wait() -> int:
         job, held = _create_when_free(config, args, names, waiter)
@@ -418,7 +414,7 @@ def _run_one(
             raise gate.GateError(f"gate `{name}`: cannot delete the old JUnit report at {spec.junit}: {e}") from e
     start = clock()
     oom_before = limits.oom_counts() if memory is not None else None
-    code = _run_commands(_runner(args), spec, p.commands, pass_fds)
+    code = _run_commands(runner_for(args, echo=True), spec, p.commands, pass_fds)
     duration = clock() - start
     if memory is not None and code != 0 and limits.killed_by_cap(oom_before, limits.oom_counts()):
         print(f"gate `{name}`: killed by the job memory limit ({limits.show(memory)})", file=sys.stderr)
@@ -719,7 +715,7 @@ def cmd_wait(config: Config, args: argparse.Namespace) -> int:
         if missing:
             ids = ", ".join(str(job.id) for job in waiting)
             raise gate.GateError(f"gate {', '.join(missing)} is not in job {ids}")
-    waiter = _Waiter(_runner(args), _limit(args, WAIT_LIMIT), cancels=False)
+    waiter = _Waiter(runner_for(args, echo=True), _limit(args, WAIT_LIMIT), cancels=False)
     return waiter.run(lambda: _wait(config, waiting, names, waiter))
 
 
@@ -731,7 +727,7 @@ def cmd_status(config: Config, args: argparse.Namespace) -> int:
     """
     if args.watch:
         return _watch_status(config, args)
-    view = _status_view(config, args, _runner(args))
+    view = _status_view(config, args, runner_for(args, echo=True))
     if args.json:
         print(json.dumps(_status_json(view), indent=2))
     else:
@@ -793,7 +789,7 @@ def _status_view(config: Config, args: argparse.Namespace, runner: Runner) -> _S
             raise
         mine = None
     # Unechoed, so `ps` and `sysctl` stay out of the status output.
-    quiet = _runner(args, echo=False)
+    quiet = runner_for(args, echo=False)
     samples = usage.sample(quiet) if any(j.state in jobs.UNFINISHED for j in machine_jobs) else {}
     return _StatusView(
         machine_jobs=machine_jobs,
@@ -877,7 +873,7 @@ def _watch_status(config: Config, args: argparse.Namespace) -> int:
 
 
 def _watch(config: Config, args: argparse.Namespace, watcher: watch.Watcher) -> None:
-    runner = _runner(args)
+    runner = runner_for(args, echo=True)
     view = _status_view(config, args, runner)
     if args.json:
         _emit({"type": "status", "time": gate.now().isoformat(), **_status_json(view)})
@@ -938,7 +934,7 @@ def _emit_changes(config: Config, args: argparse.Namespace, mine: str | None, ch
         # The git work `stale` and `drift` need, and a `ps` for `usage`, only when there is a JSON event to fill in.
         local = _local(config, mine, [c.job for c in changes])
         unfinished = any(c.job.state in jobs.UNFINISHED for c in changes)
-        samples = usage.sample(_runner(args, echo=False)) if unfinished else {}
+        samples = usage.sample(runner_for(args, echo=False)) if unfinished else {}
     for c in changes:
         for event in _in_order(c):
             if event is None and args.json:
@@ -971,7 +967,7 @@ def _emit_usage(args: argparse.Namespace, tracked: dict[int, jobs.Job]) -> None:
     unfinished = [j for _, j in sorted(tracked.items()) if j.state in jobs.UNFINISHED]
     if not unfinished:
         return
-    samples = usage.sample(_runner(args, echo=False))
+    samples = usage.sample(runner_for(args, echo=False))
     if not samples:
         return  # `ps` failed: a null `usage` would read as a dead process group.
     for job in unfinished:
@@ -1151,7 +1147,7 @@ def cmd_cancel(config: Config, args: argparse.Namespace) -> int:
     Each job's waiter is told who cancelled it and why. See `[cancel-notice]`.
     """
     del config
-    runner = _runner(args)
+    runner = runner_for(args, echo=True)
     jobs.reap(runner)
     if args.all:
         targets = [j for j in jobs.all_jobs(worktree_only=False) if j.state in jobs.UNFINISHED]

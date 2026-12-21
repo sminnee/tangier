@@ -13,13 +13,9 @@ import os
 import sys
 import tempfile
 
+from tangier.commands.args import runner_for
 from tangier.config import AwsSsmEnv, Config
 from tangier.connect import ConnectError, applied_profile, close_tunnel, connect_method, github_outputs, open_tunnel
-from tangier.runner import Runner, Subprocess
-
-
-def _runner(args: argparse.Namespace) -> Runner:
-    return getattr(args, "runner", None) or Subprocess()
 
 
 def cmd_show(config: Config, args: argparse.Namespace) -> int:
@@ -50,7 +46,9 @@ def cmd_open(config: Config, args: argparse.Namespace) -> int:
         stop = None
     else:
         workdir, stop = _fixed_dir(args.env), f"tangier connect close {args.env}"
-    kubeconfig, pid = open_tunnel(_runner(args), settings, workdir, profile=applied_profile(settings, os.environ))
+    kubeconfig, pid = open_tunnel(
+        runner_for(args, echo=False), settings, workdir, profile=applied_profile(settings, os.environ)
+    )
     hint = f"`{stop}`" if stop else f"`kill -- -{pid}`"
     print(f"tangier connect: the tunnel runs as process group {pid}; stop it with {hint}", file=sys.stderr)
     print(kubeconfig)
@@ -59,7 +57,7 @@ def cmd_open(config: Config, args: argparse.Namespace) -> int:
 
 def cmd_close(config: Config, args: argparse.Namespace) -> int:
     settings = _aws_ssm(config, args.env, "close")
-    pid = close_tunnel(_runner(args), settings, args.dir or _fixed_dir(args.env))
+    pid = close_tunnel(runner_for(args, echo=False), settings, args.dir or _fixed_dir(args.env))
     if pid is None:
         print(f"tangier connect: no tunnel was open for `{args.env}`", file=sys.stderr)
     else:

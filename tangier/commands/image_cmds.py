@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from tangier import git
 from tangier.changemap import buckets, scope_touched
+from tangier.commands.args import runner_for
 from tangier.config import Config
 from tangier.github import emit_outputs
 from tangier.image import (
@@ -34,12 +35,7 @@ from tangier.image import (
     resolve_secrets,
     tag_for,
 )
-from tangier.runner import Runner, Subprocess
-
-
-def runner_for(args: argparse.Namespace) -> Runner:
-    """The test's `args.runner`, else a subprocess runner that echoes each command to stderr."""
-    return getattr(args, "runner", None) or Subprocess(echo=True)
+from tangier.runner import Runner
 
 
 def cmd_tag(config: Config, args: argparse.Namespace) -> int:
@@ -124,7 +120,7 @@ def cmd_exists(config: Config, args: argparse.Namespace) -> int:
     so migration is a path swap; new callers can branch on the exit code.
     """
     tag = args.tag or tag_for(config, args.bucket, args.head)
-    if tag_published(config, runner_for(args), args.bucket, tag):
+    if tag_published(config, runner_for(args, echo=True), args.bucket, tag):
         print("exists")
         return 0
     print("missing")
@@ -156,7 +152,7 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
     push = not args.pull
     if args.leg and not push:
         raise ImageError("--leg builds one platform of a pushed image, so it needs --push")
-    runner = runner_for(args)
+    runner = runner_for(args, echo=True)
     extra_secrets = [_normalise_secret(s) for s in (args.secret or [])]
     # Mirrors are push destinations only: a pull reads `url`. A leg is not the
     # finished image, so it goes to the primary alone.
@@ -348,7 +344,7 @@ def cmd_merge(config: Config, args: argparse.Namespace) -> int:
     if args.tag and len(names) > 1:
         raise ImageError("--tag names one image, so it takes one bucket")
     platforms = parse_platforms(args.platforms)
-    runner = runner_for(args)
+    runner = runner_for(args, echo=True)
     _refuse_dirty(_dirty_buckets(config, names, args.head))
 
     steps = plan_merge(

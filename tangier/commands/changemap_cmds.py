@@ -23,7 +23,8 @@ from tangier.changemap import (
     provenance,
     sha_for_bucket,
 )
-from tangier.commands.image_cmds import runner_for, tag_published
+from tangier.commands.args import runner_for
+from tangier.commands.image_cmds import tag_published
 from tangier.config import Config, version_var_for
 from tangier.github import emit_outputs
 from tangier.image import tag_for
@@ -232,7 +233,7 @@ def _unpublished(config: Config, args: argparse.Namespace, packages: list[str]) 
     Logs `<bucket> <tag> exists|missing` per bucket to stderr: stdout is the
     `key=value` contract.
     """
-    runner = runner_for(args)
+    runner = runner_for(args, echo=True)
     missing: list[str] = []
     for bucket in packages:
         tag = tag_for(config, bucket, args.head)
