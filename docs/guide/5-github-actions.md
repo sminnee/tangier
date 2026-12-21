@@ -120,6 +120,12 @@ On a pull request, the matrix holds the images the diff touched. On a push to `m
 `build-matrix --full`, which offers every image. Each leg skips a tag that is already published,
 so only the changed images build. The uat deploy then follows the build.
 
+`build-matrix --full --missing` gives a matrix of only the images whose tag is not yet published.
+Use it when a workflow should not start a leg for every image. It needs `regctl` and a registry
+login in the plan job, and fails the step on a registry error rather than skipping builds. It
+checks `[registry] url` only, so do not use it while `[registry] mirrors` is being filled: a leg
+that never starts copies nothing to the new registry.
+
 For an Amazon ECR registry, log in with an IAM role instead of a password. Set `[registry] url` to
 the ECR host and namespace, such as `123456789012.dkr.ecr.ap-southeast-6.amazonaws.com/myapp`. Pass
 `aws-role-arn` in place of the secret. The build assumes the role through GitHub OIDC, so the

@@ -40,7 +40,7 @@ Which tags a diff touches, and what that means for CI.
 | `changemap explain` | `--base`, `--head`, `--no-expand`, `--full`, `--files GROUP=CSV` | Markdown: modified tags with their files, dependent tags, and each runner's invocation. |
 | `changemap items <name>` | `--base`, `--head`, `--no-expand`, `--full` | One path per line of the items list `<name>`. An unknown name prints nothing and exits 0. |
 | `changemap github-outputs` | `--base`, `--head`, `--no-expand`, `--full` | The answer set as `name=value` lines. |
-| `changemap build-matrix` | `--base`, `--head`, `--no-expand`, `--full` | The buckets to build, as a JSON array. |
+| `changemap build-matrix` | `--base`, `--head`, `--no-expand`, `--full`, `--missing` | The buckets to build, as a JSON array. |
 | `changemap sha [<bucket>]` | `--all`, `--github-notice`, `--head` | One bucket's hash, or every bucket's. |
 
 `explain --files GROUP=CSV` repeats. It passes a file-set's list into that runner's `--files`. A
@@ -68,6 +68,10 @@ config:
 
 A bucket reached only through `depends` is included: its hash moved. With `--full`, every bucket
 with an `[image.*]` table is included.
+
+With `--missing`, only the buckets whose tag the primary registry lacks are included, by the same
+check as `image exists`. It needs `regctl` and a registry login. It exits 0 with the outputs, or 2
+with no outputs on a registry or config error.
 
 ### `changemap sha`
 

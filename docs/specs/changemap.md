@@ -143,6 +143,17 @@ expanded, shas, items, touched, file-sets, ignored).
   are derived from config — a hardcoded key would break that rule.
   `build-packages-empty` exists because an empty `strategy.matrix` is a hard error in GitHub
   Actions rather than a skip. `[build-matrix-empty-guard]`
+- `build-matrix --missing` keeps only the buckets whose content-hash tag the primary registry
+  does not have, by the same check as `image exists`: when the image's spec sets `platform`, the
+  tag must hold that platform. Mirrors are not probed, so a tag the primary has but a mirror
+  lacks is not listed, and no leg copies it to the mirror. It combines with `--full` or with a diff,
+  and probes only the buckets those select. `build-packages-empty` is `true` only when every
+  selected bucket's tag is published. Each probed bucket logs `<bucket> <tag> exists|missing` to
+  stderr. `[build-matrix-missing]`
+- With `--missing`, when any bucket is selected, a registry error, a missing `regctl`, or no `[registry] url` exits 2 before
+  anything is written to `$GITHUB_OUTPUT` or stdout. A failed probe never reads as missing or
+  present, so a broken step cannot leave a matrix that a later job reads as "all published".
+  `[build-matrix-missing-probe-error]`
 - `--no-expand` returns the un-expanded matched set (debug). `[no-expand-debug-flag]`
 - `--full` on `github-outputs`, `build-matrix`, `items` and `explain` answers as if every tag
   changed, for a nightly or any other "run everything" build. Every tag is matched and expanded,

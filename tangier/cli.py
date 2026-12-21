@@ -156,6 +156,9 @@ def _add_changemap_parser(sub: argparse._SubParsersAction) -> None:
     add_diff_args(bm)
     _add_no_expand(bm)
     add_full(bm)
+    _ = bm.add_argument(
+        "--missing", action="store_true", help="keep only buckets whose tag the registry lacks (needs regctl)"
+    )
     bm.set_defaults(func=changemap_cmds.cmd_build_matrix)
 
     gp = cmsub.add_parser(
