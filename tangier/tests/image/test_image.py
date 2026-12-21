@@ -31,19 +31,9 @@ from tangier.image import (
     resolve_secrets,
 )
 from tangier.runner import Result
-from tangier.tests.support import RecordingRunner, make_config, make_git_repo, write_config
+from tangier.tests.support import NOT_FOUND, UNAUTHORIZED, RecordingRunner, make_config, make_git_repo, write_config
 
 REF = "registry.example/ns/svc"
-
-# regctl's real stderr for a missing tag and for a private repo with no login, ref shortened.
-NOT_FOUND = Result(
-    1,
-    "",
-    "failed to get manifest r/svc:t: request failed: not found [http 404]: "
-    '{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}',
-)
-UNAUTHORIZED = Result(1, "", "failed to get manifest r/svc:t: unauthorized")
-
 
 # The real one, for `TestUncommittedFiles`: `setUpModule` patches it away.
 _uncommitted_files = git.uncommitted_files

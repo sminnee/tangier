@@ -21,6 +21,15 @@ from tangier.runner import Result
 # The checkout's root, for tests that read its files or run its `bin/` scripts.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# regctl's real stderr for a missing tag and for a private repo with no login, ref shortened.
+NOT_FOUND = Result(
+    1,
+    "",
+    "failed to get manifest r/svc:t: request failed: not found [http 404]: "
+    '{"errors":[{"code":"MANIFEST_UNKNOWN","message":"manifest unknown"}]}',
+)
+UNAUTHORIZED = Result(1, "", "failed to get manifest r/svc:t: unauthorized")
+
 
 class Raw(str):
     """A TOML fragment to emit verbatim, for syntax the renderer can't express.
