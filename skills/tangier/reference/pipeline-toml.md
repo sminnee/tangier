@@ -253,7 +253,7 @@ Every key may sit on `[aws-ssm]`, as a default, or on `[aws-ssm.<env>]`, which o
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `role` | required | The IAM role CI assumes through GitHub OIDC, and that signs the token. |
+| `role` | required | The IAM role CI assumes through GitHub OIDC, and that signs the token. With `""`, the caller signs the token as itself; the `deploy` action needs a role, so use `""` only for an environment it does not deploy. |
 | `region` | required | The AWS region of the nodes, the SSM parameter and the token. |
 | `node_tag` | required | The `Name` tag of the cluster's nodes. A glob such as `myorg-k3s-*` works. |
 | `ca_parameter` | required | The SSM parameter holding the API server's CA certificate, in PEM. |

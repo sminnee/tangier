@@ -103,7 +103,8 @@ def token_argv(settings: AwsSsmEnv, caller_arn: str) -> list[str]:
     """The `aws eks get-token` argv the kubeconfig's exec user runs.
 
     A caller that already holds the role signs its own token. Any other caller,
-    such as an SSO admin breaking glass, assumes the role for the token.
+    such as an SSO admin breaking glass, assumes the role for the token. An
+    empty role means every caller signs its own.
     """
     argv = [
         "aws",
@@ -116,7 +117,7 @@ def token_argv(settings: AwsSsmEnv, caller_arn: str) -> list[str]:
         "--output",
         "json",
     ]
-    if not _holds_role(caller_arn, settings.role):
+    if settings.role and not _holds_role(caller_arn, settings.role):
         argv += ["--role-arn", settings.role]
     return argv
 

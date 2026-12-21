@@ -182,6 +182,15 @@ cluster-admin role:
 role = "arn:aws:iam::606311892834:role/ci/askastro-deploy-cluster"
 ```
 
+When your profile already has access to the cluster, set `role = ""`, and the token is signed as you.
+The `deploy` action needs a role to assume, so keep this for environments it does not deploy:
+
+```toml
+[aws-ssm.trial]
+role    = ""
+profile = "askastro-trial"
+```
+
 To break glass from a laptop, sign in with a profile that can use SSM and EC2 on the cluster's nodes
 and can assume the role, then open the same tunnel CI uses:
 
