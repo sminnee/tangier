@@ -16,16 +16,12 @@ from tangier.image import (
     BuildStep,
     ImageError,
     build_argv,
-    config_platform_argv,
     copy_argv,
     destination_refs,
     has_platform,
     host_platform,
     image_ref,
-    index_platforms,
-    is_not_found,
     leg_tag,
-    manifest_argv,
     merge_argv,
     native_platform_argv,
     parse_platforms,
@@ -35,56 +31,13 @@ from tangier.image import (
     resolve_secrets,
     tag_for,
 )
+from tangier.registry import platforms_at, tag_exists, tag_published
 from tangier.runner import Runner
 
 
 def cmd_tag(config: Config, args: argparse.Namespace) -> int:
     print(tag_for(config, args.bucket, args.head))
     return 0
-
-
-def tag_exists(runner: Runner, ref: str, tag: str) -> bool:
-    """Whether `<ref>:<tag>` is already in its registry, whatever platforms it holds.
-
-    Only a "not found" answer means unpublished. A missing `regctl`, or a check
-    that fails for any other reason (auth, network), raises: reporting "missing"
-    would rebuild and re-push a published tag.
-    """
-    _need_regctl(runner)
-    result = runner.run(manifest_argv(ref, tag))
-    if result.ok:
-        return True
-    _raise_unless_not_found(result.stderr, f"whether {ref}:{tag} is published")
-    return False
-
-
-def _raise_unless_not_found(stderr: str, what: str) -> None:
-    if not is_not_found(stderr):
-        raise ImageError(f"cannot check {what}: {stderr.strip() or 'regctl failed with no message'}")
-
-
-def _need_regctl(runner: Runner) -> None:
-    if runner.which("regctl") is None:
-        raise ImageError("regctl not found on PATH — cannot check whether the tag is published")
-
-
-def platforms_at(runner: Runner, ref: str, tag: str) -> list[str] | None:
-    """The platforms `<ref>:<tag>` holds, or None when the tag is not published.
-
-    Reads the index's platform list, or a single manifest's config.
-    """
-    _need_regctl(runner)
-    result = runner.run(manifest_argv(ref, tag))
-    if not result.ok:
-        _raise_unless_not_found(result.stderr, f"which platforms {ref}:{tag} holds")
-        return None
-    found = index_platforms(result.stdout)
-    if found is not None:
-        return found
-    config = runner.run(config_platform_argv(ref, tag))
-    if not config.ok:
-        raise ImageError(f"cannot read the platform of {ref}:{tag}: {config.stderr.strip()}")
-    return [config.stdout.strip()]
 
 
 def _native_platform(runner: Runner) -> str:
@@ -96,21 +49,6 @@ def _native_platform(runner: Runner) -> str:
     if not result.ok or "/" not in platform:
         raise ImageError(f"cannot read the Docker daemon's platform: {(result.stderr or result.stdout).strip()}")
     return platform
-
-
-def tag_published(config: Config, runner: Runner, bucket: str, tag: str) -> bool:
-    """Whether the primary registry has `bucket`'s image at `tag`.
-
-    With the spec's `platform` set, the tag must hold that platform; without
-    it, the tag need only exist. Mirrors are not probed. Raises `ImageError`
-    on any answer but "not found", as `tag_exists` does.
-    """
-    ref = image_ref(config, bucket)
-    spec = config.images.get(bucket)
-    if spec and spec.platform:
-        found = platforms_at(runner, ref, tag)
-        return found is not None and has_platform(found, spec.platform)
-    return tag_exists(runner, ref, tag)
 
 
 def cmd_exists(config: Config, args: argparse.Namespace) -> int:
