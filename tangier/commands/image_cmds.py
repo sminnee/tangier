@@ -37,7 +37,8 @@ from tangier.image import (
 from tangier.runner import Runner, Subprocess
 
 
-def _runner(args: argparse.Namespace) -> Runner:
+def runner_for(args: argparse.Namespace) -> Runner:
+    """The test's `args.runner`, else a subprocess runner that echoes each command to stderr."""
     return getattr(args, "runner", None) or Subprocess(echo=True)
 
 
@@ -101,25 +102,29 @@ def _native_platform(runner: Runner) -> str:
     return platform
 
 
+def tag_published(config: Config, runner: Runner, bucket: str, tag: str) -> bool:
+    """Whether the primary registry has `bucket`'s image at `tag`.
+
+    With the spec's `platform` set, the tag must hold that platform; without
+    it, the tag need only exist. Mirrors are not probed. Raises `ImageError`
+    on any answer but "not found", as `tag_exists` does.
+    """
+    ref = image_ref(config, bucket)
+    spec = config.images.get(bucket)
+    if spec and spec.platform:
+        found = platforms_at(runner, ref, tag)
+        return found is not None and has_platform(found, spec.platform)
+    return tag_exists(runner, ref, tag)
+
+
 def cmd_exists(config: Config, args: argparse.Namespace) -> int:
     """Print `exists`/`missing` AND set the exit code.
 
     Both contracts on purpose: existing CI captures the string and compares it,
     so migration is a path swap; new callers can branch on the exit code.
-
-    With the spec's `platform` set, `exists` means the tag holds that platform;
-    without it, that the tag exists.
     """
     tag = args.tag or tag_for(config, args.bucket, args.head)
-    runner = _runner(args)
-    ref = image_ref(config, args.bucket)
-    spec = config.images.get(args.bucket)
-    if spec and spec.platform:
-        found = platforms_at(runner, ref, tag)
-        exists = found is not None and has_platform(found, spec.platform)
-    else:
-        exists = tag_exists(runner, ref, tag)
-    if exists:
+    if tag_published(config, runner_for(args), args.bucket, tag):
         print("exists")
         return 0
     print("missing")
@@ -151,7 +156,7 @@ def cmd_build(config: Config, args: argparse.Namespace) -> int:
     push = not args.pull
     if args.leg and not push:
         raise ImageError("--leg builds one platform of a pushed image, so it needs --push")
-    runner = _runner(args)
+    runner = runner_for(args)
     extra_secrets = [_normalise_secret(s) for s in (args.secret or [])]
     # Mirrors are push destinations only: a pull reads `url`. A leg is not the
     # finished image, so it goes to the primary alone.
@@ -343,7 +348,7 @@ def cmd_merge(config: Config, args: argparse.Namespace) -> int:
     if args.tag and len(names) > 1:
         raise ImageError("--tag names one image, so it takes one bucket")
     platforms = parse_platforms(args.platforms)
-    runner = _runner(args)
+    runner = runner_for(args)
     _refuse_dirty(_dirty_buckets(config, names, args.head))
 
     steps = plan_merge(
