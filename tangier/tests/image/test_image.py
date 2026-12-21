@@ -1065,26 +1065,6 @@ class TestPlatforms(unittest.TestCase):
         self.assertFalse(has_platform(["linux/arm/v6"], "linux/arm/v7"))
         self.assertFalse(has_platform([AMD], ARM))
 
-    def test_a_single_manifest_reports_its_config_platform(self) -> None:
-        # `regctl manifest get --platform linux/arm64` succeeds on an amd64-only
-        # single manifest, so the platform comes from the image config instead.
-        runner = RecordingRunner(
-            {
-                _final(PRIMARY): Result(0, '{"mediaType": "application/vnd.oci.image.manifest.v1+json"}'),
-                ("regctl", "image", "config"): Result(0, "linux/amd64\n"),
-            }
-        )
-        self.assertEqual(image_cmds.platforms_at(runner, PRIMARY, TAG), [AMD])
-
-    def test_a_missing_tag_has_no_platforms(self) -> None:
-        self.assertIsNone(image_cmds.platforms_at(_registry(), PRIMARY, TAG))
-
-    def test_a_registry_error_is_not_a_missing_tag(self) -> None:
-        runner = _registry(extra={("regctl", "manifest", "get"): UNAUTHORIZED})
-        with self.assertRaises(ImageError) as ctx:
-            _ = image_cmds.platforms_at(runner, PRIMARY, TAG)
-        self.assertIn("unauthorized", str(ctx.exception))
-
     def test_the_mirror_copy_keeps_every_platform(self) -> None:
         # No `--platform`: regctl copies the whole index.
         self.assertEqual(copy_argv("a:t", "b:t"), ["regctl", "image", "copy", "a:t", "b:t"])

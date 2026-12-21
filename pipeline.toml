@@ -72,7 +72,7 @@ paths = ["tangier/changemap.py", "tangier/commands/changemap_cmds.py"]
 depends = "core-src"
 
 [image-src]
-paths = ["tangier/image.py", "tangier/commands/image_cmds.py"]
+paths = ["tangier/image.py", "tangier/registry.py", "tangier/commands/image_cmds.py"]
 depends = "changemap-src"
 
 [deploy-src]

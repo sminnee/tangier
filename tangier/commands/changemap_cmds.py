@@ -24,10 +24,10 @@ from tangier.changemap import (
     sha_for_bucket,
 )
 from tangier.commands.args import runner_for
-from tangier.commands.image_cmds import tag_published
 from tangier.config import Config, version_var_for
 from tangier.github import emit_outputs
 from tangier.image import tag_for
+from tangier.registry import tag_published
 
 
 def _answers(config: Config, args: argparse.Namespace, *, compute_shas: bool = True) -> AnswerSet:
