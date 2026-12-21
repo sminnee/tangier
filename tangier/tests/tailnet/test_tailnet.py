@@ -9,15 +9,13 @@ import argparse
 import contextlib
 import io
 import json
-import os
 import tempfile
 import unittest
 
-from tangier import cli
 from tangier.commands import tailnet_cmds
 from tangier.runner import Result
 from tangier.tailnet import TailnetError, context_matches, parse_status
-from tangier.tests.support import RecordingRunner, make_config
+from tangier.tests.support import RecordingRunner, make_config, run_cli
 
 RUNNING = json.dumps({"BackendState": "Running", "Self": {"Tags": ["tag:astronort-uat-deploy"]}})
 
@@ -182,16 +180,9 @@ class TestCheckWithoutAConfig(unittest.TestCase):
 
     def _run(self, argv: list[str]) -> tuple[int, str]:
         """Run the CLI in a directory with no `pipeline.toml`, returning (rc, stderr)."""
-        cwd = os.getcwd()
-        err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
-            os.chdir(tmp)
-            try:
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                    rc = cli.main(argv)
-            finally:
-                os.chdir(cwd)
-        return rc, err.getvalue()
+            rc, _, err = run_cli(*argv, cwd=tmp)
+        return rc, err
 
     def test_check_gets_past_config_loading(self) -> None:
         # Both paths exit 2, so the exit code proves nothing — the message is

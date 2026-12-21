@@ -4,8 +4,6 @@ The fake answers every `aws` call and the port probe, so each failure path runs
 without AWS. Errors are asserted on the fragment a person acts on.
 """
 
-import contextlib
-import io
 import json
 import os
 import stat
@@ -13,10 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tangier import cli
 from tangier.connect import OPEN_POLLS
 from tangier.runner import Result
-from tangier.tests.support import RecordingRunner, write_config
+from tangier.tests.support import RecordingRunner, run_cli, write_config
 
 ROLE = "arn:aws:iam::1:role/ci/deploy-uat"
 CONFIG = f"""
@@ -131,10 +128,7 @@ class ConnectCase(unittest.TestCase):
         self.config = write_config(self, PROFILE_CONFIG)
 
     def run_cli(self, *argv: str, runner: RecordingRunner | None = None) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["--config", self.config, "connect", *argv], runner=runner or RecordingRunner())
-        return code, out.getvalue(), err.getvalue()
+        return run_cli("--config", self.config, "connect", *argv, runner=runner or RecordingRunner())
 
     def open(self, runner: RecordingRunner) -> tuple[int, str, str]:
         return self.run_cli("open", "uat", "--dir", self.dir, runner=runner)

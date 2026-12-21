@@ -28,7 +28,7 @@ import tangier
 from tangier import cli, gate, git, jobs, ranon
 from tangier.commands import gate_cmds
 from tangier.runner import Result
-from tangier.tests.support import RecordingRunner, make_git_repo, make_origin, parse_toml
+from tangier.tests.support import RecordingRunner, make_git_repo, make_origin, parse_toml, run_cli
 
 CONFIG = """\
 [svc]
@@ -206,10 +206,7 @@ class GateCase(unittest.TestCase):
 
     def tangier(self, *argv: str, runner: Any = None, cwd: str | None = None) -> tuple[int, str, str]:
         """Run the CLI in a repo. Returns (exit code, stdout, stderr)."""
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.chdir(cwd or self.repo), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(list(argv), runner=runner or RecordingRunner())
-        return code, out.getvalue(), err.getvalue()
+        return run_cli(*argv, runner=runner or RecordingRunner(), cwd=cwd or self.repo)
 
     def key(self, body: str = CONFIG, *, head: str = "HEAD") -> str:
         with contextlib.chdir(self.repo):
