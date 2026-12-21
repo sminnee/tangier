@@ -23,8 +23,10 @@ from tangier.changemap import (
     provenance,
     sha_for_bucket,
 )
+from tangier.commands.image_cmds import runner_for, tag_published
 from tangier.config import Config, version_var_for
 from tangier.github import emit_outputs
+from tangier.image import tag_for
 
 
 def _answers(config: Config, args: argparse.Namespace, *, compute_shas: bool = True) -> AnswerSet:
@@ -204,11 +206,17 @@ def cmd_build_matrix(config: Config, args: argparse.Namespace) -> int:
     `build-packages-empty` exists because `strategy.matrix` over `[]` is a hard
     error in Actions, not a skip, and a boolean an `if:` can read is far easier
     to get right than `fromJSON(...)[0]`.
+
+    `--missing` probes every bucket before anything is written, so a failed
+    probe leaves no matrix a later job would read as "all published".
     """
     # No hashes: the matrix names buckets, and each leg computes its own tag.
+    # Only `--missing` computes tags here, for the buckets it probes.
     answers = _answers(config, args, compute_shas=False)
     touched = {config.sha_bucket[t] for t in answers.expanded if t in config.sha_bucket}
     packages = sorted(touched & set(config.images))
+    if args.missing:
+        packages = _unpublished(config, args, packages)
     emit_outputs(
         {
             "build-packages": json.dumps(packages, separators=(",", ":")),
@@ -216,6 +224,23 @@ def cmd_build_matrix(config: Config, args: argparse.Namespace) -> int:
         }
     )
     return 0
+
+
+def _unpublished(config: Config, args: argparse.Namespace, packages: list[str]) -> list[str]:
+    """The buckets of `packages` whose content-hash tag the primary registry lacks.
+
+    Logs `<bucket> <tag> exists|missing` per bucket to stderr: stdout is the
+    `key=value` contract.
+    """
+    runner = runner_for(args)
+    missing: list[str] = []
+    for bucket in packages:
+        tag = tag_for(config, bucket, args.head)
+        published = tag_published(config, runner, bucket, tag)
+        print(f"{bucket} {tag} {'exists' if published else 'missing'}", file=sys.stderr)
+        if not published:
+            missing.append(bucket)
+    return missing
 
 
 def cmd_github_outputs(config: Config, args: argparse.Namespace) -> int:

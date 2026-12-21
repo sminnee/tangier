@@ -15,7 +15,18 @@ import unittest.mock
 
 from tangier import changemap, cli, git
 from tangier.commands import changemap_cmds
-from tangier.tests.support import Raw, make_config, make_git_repo, write_config
+from tangier.image import ImageError
+from tangier.runner import Result
+from tangier.tests.support import (
+    NOT_FOUND,
+    UNAUTHORIZED,
+    Raw,
+    RecordingRunner,
+    make_config,
+    make_git_repo,
+    to_toml,
+    write_config,
+)
 
 
 def _capture(fn, *args) -> str:
@@ -50,7 +61,7 @@ class TestBuildMatrix(unittest.TestCase):
         )
 
     def _run(self, changed: list[str], no_expand: bool = False) -> dict[str, str]:
-        args = argparse.Namespace(base="base", head="head", no_expand=no_expand, full=False)
+        args = argparse.Namespace(base="base", head="head", no_expand=no_expand, full=False, missing=False)
         with unittest.mock.patch.object(git, "changed_files", return_value=changed):
             out = _capture(changemap_cmds.cmd_build_matrix, self._cfg(), args)
         return dict(line.split("=", 1) for line in out.splitlines())
@@ -93,14 +104,14 @@ class TestBuildMatrix(unittest.TestCase):
                 "shared": {"paths": ["shared/**"]},
             }
         )
-        args = argparse.Namespace(base="base", head="head", no_expand=False, full=False)
+        args = argparse.Namespace(base="base", head="head", no_expand=False, full=False, missing=False)
         with unittest.mock.patch.object(git, "changed_files", return_value=["shared/lib.py"]):
             out = _capture(changemap_cmds.cmd_build_matrix, cfg, args)
         self.assertIn('build-packages=["astrochat"]', out)
 
     # SPEC: changemap#full-answer-set
     def test_full_lists_every_bucket_with_an_image(self) -> None:
-        args = argparse.Namespace(base="base", head="head", no_expand=False, full=True)
+        args = argparse.Namespace(base="base", head="head", no_expand=False, full=True, missing=False)
         with (
             unittest.mock.patch.object(git, "changed_files", side_effect=AssertionError("--full reads no diff")),
             unittest.mock.patch.object(git, "rev_parse_tree", return_value="tree"),
@@ -119,6 +130,142 @@ class TestBuildMatrix(unittest.TestCase):
                     fh.read().splitlines(),
                     ['build-packages=["astrochat"]', "build-packages-empty=false"],
                 )
+
+
+class TestBuildMatrixMissing(unittest.TestCase):
+    """`--missing`: only the buckets whose tag the primary registry lacks."""
+
+    # SPEC: changemap#build-matrix-missing
+    # SPEC: changemap#build-matrix-missing-probe-error
+
+    TAG = "abc1234567"
+
+    def _cfg(self, registry: bool = True, **chat):
+        return make_config(
+            **{
+                **({"registry": {"url": "r/ns"}} if registry else {}),
+                "image.astrochat": {"dockerfile": "chat/Dockerfile", **chat},
+                "image.smartypants": {"dockerfile": "sp/Dockerfile"},
+                "astrochat": {"paths": ["chat/**"], "sha": True},
+                "smartypants": {"paths": ["sp/**"], "sha": True},
+                # Hashed but not buildable, so never probed.
+                "infra": {"paths": ["infra/**"], "sha": True},
+            }
+        )
+
+    @staticmethod
+    def _probe(bucket: str) -> tuple[str, ...]:
+        return ("regctl", "manifest", "get", "--format", "raw-body", f"r/ns/{bucket}:{TestBuildMatrixMissing.TAG}")
+
+    def _run(self, runner, cfg=None, *, changed=None, missing=True, output_path=None, sha=None):
+        """Run build-matrix and return (outputs, stderr). `changed=None` means `--full`."""
+        full = changed is None
+        args = argparse.Namespace(base="base", head="head", no_expand=False, full=full, missing=missing, runner=runner)
+        # One mock for both bindings, so a hash computed by the answer set counts too.
+        sha = sha or unittest.mock.Mock(return_value=self.TAG)
+        err = io.StringIO()
+        with (
+            unittest.mock.patch.object(git, "changed_files", return_value=changed or []),
+            unittest.mock.patch.object(git, "rev_parse_tree", return_value="tree"),
+            unittest.mock.patch.object(git, "ls_tree", return_value=[]),
+            unittest.mock.patch("tangier.image.sha_for_bucket", sha),
+            unittest.mock.patch("tangier.changemap.sha_for_bucket", sha),
+            unittest.mock.patch.dict(os.environ, {"GITHUB_OUTPUT": output_path} if output_path else {}),
+            contextlib.redirect_stderr(err),
+        ):
+            out = _capture(changemap_cmds.cmd_build_matrix, cfg or self._cfg(), args)
+        return dict(line.split("=", 1) for line in out.splitlines()), err.getvalue()
+
+    def test_missing_lists_only_buckets_whose_tag_is_not_found(self) -> None:
+        runner = RecordingRunner({self._probe("astrochat"): Result(0), self._probe("smartypants"): NOT_FOUND})
+        result, _ = self._run(runner)
+        self.assertEqual(result, {"build-packages": '["smartypants"]', "build-packages-empty": "false"})
+
+    def test_every_tag_published_yields_the_empty_guard(self) -> None:
+        result, _ = self._run(RecordingRunner({("regctl",): Result(0)}))
+        self.assertEqual(result, {"build-packages": "[]", "build-packages-empty": "true"})
+
+    def test_a_platform_spec_counts_a_tag_without_that_platform_as_missing(self) -> None:
+        # The one wiring check of the platform branch; its rule is pinned by `image exists`' tests.
+        amd_only = json.dumps(
+            {
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}],
+            }
+        )
+        runner = RecordingRunner({("regctl",): Result(0, amd_only)})
+        result, _ = self._run(runner, self._cfg(platform="linux/arm64"))
+        self.assertEqual(result["build-packages"], '["astrochat"]')
+
+    def test_a_diff_probes_only_what_it_touched(self) -> None:
+        runner = RecordingRunner({("regctl",): NOT_FOUND})
+        result, _ = self._run(runner, changed=["chat/a.py", "infra/c.tf"])
+        self.assertEqual(result["build-packages"], '["astrochat"]')
+        self.assertEqual(runner.commands(binary="regctl"), [" ".join(self._probe("astrochat"))])
+
+    def test_each_probed_bucket_logs_its_answer_to_stderr(self) -> None:
+        runner = RecordingRunner({self._probe("astrochat"): Result(0), self._probe("smartypants"): NOT_FOUND})
+        _, err = self._run(runner)
+        self.assertEqual(err, f"astrochat {self.TAG} exists\nsmartypants {self.TAG} missing\n")
+
+    def test_each_tag_is_computed_once(self) -> None:
+        sha = unittest.mock.Mock(return_value=self.TAG)
+        _ = self._run(RecordingRunner({("regctl",): NOT_FOUND}), sha=sha)
+        self.assertEqual(sha.call_count, 2)
+
+    def test_without_missing_no_probe_runs(self) -> None:
+        runner = RecordingRunner()
+        result, _ = self._run(runner, missing=False)
+        self.assertEqual(result["build-packages"], '["astrochat","smartypants"]')
+        self.assertEqual(runner.calls, [])
+
+    def _assert_fails_silently(self, runner, cfg=None) -> None:
+        with tempfile.NamedTemporaryFile("w", delete=False) as fh:
+            path = fh.name
+        self.addCleanup(os.unlink, path)
+        buf = io.StringIO()
+        with self.assertRaises(ImageError), contextlib.redirect_stdout(buf):
+            _ = self._run(runner, cfg, output_path=path)
+        self.assertEqual(buf.getvalue(), "")
+        with open(path) as fh:
+            self.assertEqual(fh.read(), "")
+
+    def test_a_registry_error_fails_and_writes_no_outputs(self) -> None:
+        # The first bucket is missing, the second errors: nothing may be written.
+        runner = RecordingRunner({self._probe("astrochat"): NOT_FOUND, self._probe("smartypants"): UNAUTHORIZED})
+        self._assert_fails_silently(runner)
+
+    def test_missing_regctl_fails_and_writes_no_outputs(self) -> None:
+        runner = RecordingRunner()
+        runner.missing.add("regctl")
+        self._assert_fails_silently(runner)
+
+    def test_no_registry_url_fails_and_writes_no_outputs(self) -> None:
+        self._assert_fails_silently(RecordingRunner(), self._cfg(registry=False))
+
+    def test_the_cli_parses_missing_and_exits_2_on_a_registry_error(self) -> None:
+        path = write_config(
+            self,
+            to_toml(
+                {
+                    "registry": {"url": "r/ns"},
+                    "image.astrochat": {"dockerfile": "chat/Dockerfile"},
+                    "astrochat": {"paths": ["chat/**"], "sha": True},
+                }
+            ),
+        )
+        err = io.StringIO()
+        with (
+            unittest.mock.patch("tangier.image.sha_for_bucket", return_value=self.TAG),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = cli.main(
+                ["--config", path, "changemap", "build-matrix", "--full", "--missing"],
+                runner=RecordingRunner({("regctl",): UNAUTHORIZED}),
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("error: cannot check", err.getvalue())
 
 
 class TestGithubOutputs(unittest.TestCase):
